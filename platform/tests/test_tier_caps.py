@@ -82,6 +82,26 @@ def test_screening_refuses_past_the_cap(
     assert len(list(project.paths.events_dir.rglob("*.jsonl"))) == before
 
 
+def test_a_screened_batch_still_counts_against_the_cap(
+    project: Project,
+    agent: Actor,
+    human: Actor,
+    mock_sources: SourcesFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shakedown la-brief-4: a batch whose task was completed fell out of the served count, so a
+    brief screened 390 records against a cap of 40."""
+    from factory.services.screening import screen_record
+    from tests.screening_helpers import _item
+
+    batch = _batch(project, agent, human, mock_sources)
+    result = screen_record(project, agent, batch.task_id, [_item(r) for r in batch.records])
+    assert result.rejected == []
+    monkeypatch.setattr(screening_module, "tier_cap", lambda _p, _which: SMALL)
+    with pytest.raises(FactoryValidationError, match="tier-cap-reached"):
+        screen_next(project, agent, PassLabel.A)
+
+
 def test_screening_without_a_cap_is_unchanged(
     project: Project, agent: Actor, human: Actor, mock_sources: SourcesFor
 ) -> None:

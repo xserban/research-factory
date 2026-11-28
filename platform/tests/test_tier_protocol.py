@@ -138,3 +138,17 @@ def test_a_query_the_source_would_refuse_is_refused_at_frame(
     assert current_protocol(project) is None
     ok = dated.model_copy(update={"filters": {"listed_since": "2024-01-01"}})
     assert tier_protocol.record_from_template(project, agent, _criteria(), [ok]).created
+
+
+def test_an_openalex_filter_it_does_not_have_is_refused_at_frame(
+    settings: Settings, clock: FixedClock, agent: Actor
+) -> None:
+    """Shakedown la-brief-4: `from_year` on OpenAlex was answered 400 at gather."""
+    project = _project(settings, clock)
+    _question(project, agent)
+    bad = PlannedQuery(source="openalex", kind=QueryKind.KEYWORD, text="mamba vision",
+                       filters={"from_year": "2024"})  # fmt: skip
+    with pytest.raises(FactoryValidationError, match="from_publication_date"):
+        tier_protocol.record_from_template(project, agent, _criteria(), [bad])
+    ok = bad.model_copy(update={"filters": {"from_publication_date": "2024-01-01"}})
+    assert tier_protocol.record_from_template(project, agent, _criteria(), [ok]).created

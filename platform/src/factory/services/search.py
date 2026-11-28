@@ -10,7 +10,7 @@ import dataclasses
 import json
 from collections.abc import Mapping, Sequence
 from datetime import date
-from typing import Any
+from typing import Any, Final
 
 from pydantic import Field
 from sqlalchemy import bindparam, text
@@ -531,6 +531,30 @@ def query_issues(
     return _spec_issues(project, spec, sources)
 
 
+OPENALEX_FILTERS: Final = frozenset(
+    {
+        "listed_since",  # the factory's window key, sent as from_created_date
+        "from_publication_date",
+        "to_publication_date",
+        "publication_year",
+        "from_created_date",
+        "type",
+        "language",
+        "is_oa",
+        "has_fulltext",
+        "has_doi",
+        "cited_by_count",
+        "primary_topic.id",
+        "topics.id",
+        "concepts.id",
+        "authorships.author.id",
+        "authorships.institutions.id",
+        "primary_location.source.id",
+    }
+)
+"""The OpenAlex work filters a planned or registered query may carry (a documented subset)."""
+
+
 def _window_filter_issues(source: str, filters: Mapping[str, str]) -> list[ValidationIssue]:
     """arXiv and PubMed take one filter, `listed_since` (YYYY-MM-DD), as the watch does."""
     issues: list[ValidationIssue] = []
@@ -578,6 +602,19 @@ def _spec_issues(
             )
     elif spec.filters and spec.source != "openalex":
         issues.append(ValidationIssue("filters", f"{spec.source} does not take filters"))
+    unknown = (  # a key with a separator is refused below, once
+        sorted(k for k in set(spec.filters) - OPENALEX_FILTERS if "," not in k and ":" not in k)
+        if spec.source == "openalex"
+        else []
+    )
+    if unknown:  # OpenAlex answers 400 to an unknown key, at gather (shakedown la-brief-4)
+        issues.append(
+            ValidationIssue(
+                "filters",
+                f"OpenAlex has no filter {', '.join(map(repr, unknown))}; use one of "
+                + ", ".join(sorted(OPENALEX_FILTERS)),
+            )
+        )
     if spec.source == "openalex" and any(
         sep in part for part in (*spec.filters, *spec.filters.values()) for sep in (",", ":")
     ):

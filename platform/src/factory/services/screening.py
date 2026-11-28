@@ -614,12 +614,14 @@ class _StopContext(StrictModel):
 
 
 def _served_works(project: Project, label: PassLabel, stage: ScreeningStage) -> set[str]:
-    """The works of screening-phase batches of the pass that were claimed (a claim whose lease
-    lapsed still counts: the batch was shown)."""
+    """The works of screening-phase batches of the pass that were served: claimed, or claimed and
+    completed (a claim whose lease lapsed still counts: the batch was shown). A completed batch
+    once fell out of the count, so the tier's screen cap never closed (shakedown la-brief-4)."""
+    shown = (TaskStatus.CLAIMED.value, TaskStatus.COMPLETED.value)
     return {
         str(record["work_id"])
         for _, status, content in _kind_tasks(project, task_kind(stage, label))
-        if status == TaskStatus.CLAIMED.value and content.phase is ScreeningPhase.SCREENING
+        if status in shown and content.phase is ScreeningPhase.SCREENING
         for record in content.records
     }
 
