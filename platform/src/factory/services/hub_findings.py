@@ -266,7 +266,11 @@ def _card(
     source: list[dict[str, str]],
     extra: dict[str, Any] | None = None,
     distribution: list[dict[str, Any]] | None = None,
+    rest_ids: list[str] | None = None,
 ) -> dict[str, Any]:
+    """One finding card. `rest_ids` are the papers in the denominator that are not in `ids`
+    (so the denominator's papers are `ids` plus `rest_ids`); None when the denominator does not
+    count papers."""
     available = denominator > 0
     return {
         "rule": rule,
@@ -279,6 +283,7 @@ def _card(
         "denominator": denominator,
         "share": numerator / denominator if denominator else None,
         "ids": ids if available else [],
+        "rest_ids": (rest_ids or []) if available and rest_ids is not None else None,
         "evidence": evidence if available else [],
         "population": population,
         "source": source,
@@ -308,6 +313,7 @@ def _share_card(
         numerator=n,
         denominator=d,
         ids=ctx.order(hit),
+        rest_ids=ctx.order(set(cells) - set(hit)),
         params=words(n / d) if d else {},
         evidence=ctx.evidence(hit, ctx.field_pointer(key, cells)),
         population=ctx.population([miner], d),
@@ -334,6 +340,7 @@ class _Stages:
     stage_works: int
     automated: Mapping[str, list[str]]
     quote: Mapping[tuple[str, str], Cell]
+    with_stage_ids: tuple[str, ...] = ()
 
 
 def _stages(ctx: _Ctx) -> _Stages:
@@ -343,6 +350,7 @@ def _stages(ctx: _Ctx) -> _Stages:
     auto: dict[str, list[str]] = {s: [] for s, _l in STAGES}
     quote: dict[tuple[str, str], Cell] = {}
     with_stage = 0
+    staged: list[str] = []
     for w, rows in ctx.a(miner).items():
         seen = False
         for stage, _label in STAGES:
@@ -357,7 +365,11 @@ def _stages(ctx: _Ctx) -> _Stages:
                     quote[(stage, w)] = m
                     break
         with_stage += int(seen)
-    return _Stages(with_stage, {s: sorted(v) for s, v in auto.items()}, quote)
+        if seen:
+            staged.append(w)
+    return _Stages(
+        with_stage, {s: sorted(v) for s, v in auto.items()}, quote, tuple(sorted(staged))
+    )
 
 
 @dataclass(frozen=True)
@@ -445,6 +457,7 @@ def _cycle(ctx: _Ctx, st: _Stages, techs: Mapping[str, _Tech]) -> dict[str, Any]
     return {
         "stages": out,
         "of": st.stage_works,
+        "of_ids": list(st.with_stage_ids),
         "core": max((t.read for t in techs.values()), default=0),
         "population": ctx.population(miners, st.stage_works),
         "methods": METHODS["cycle"],
@@ -474,6 +487,7 @@ def _stage_cards(ctx: _Ctx, st: _Stages, techs: Mapping[str, _Tech]) -> list[dic
         numerator=lo[1],
         denominator=nst,
         ids=ctx.order(st.automated[s_lo]),
+        rest_ids=ctx.order(set(st.with_stage_ids) - set(st.automated[s_lo])),
         params={"stage_cap": _cap(STAGE_LABEL[s_lo].lower()), "percent": percent(lo[2])},
         evidence=ctx.evidence(
             st.automated[s_lo],
@@ -737,6 +751,7 @@ def findings_from(
                 "denominator": len(code),
                 "share": n_code / len(code) if code else None,
                 "ids": ctx.order(ids),
+                "rest_ids": ctx.order(set(code) - set(ids)),
             }
         }
     cards = [no_human, full, *stage_cards, loop, bench, compare, release]

@@ -743,9 +743,12 @@ def _is_primary(key: str, f: FieldInfo) -> bool:
 
 def holes(data: MiningData, atts: Mapping[str, Attributed] | None = None) -> dict[str, Any]:
     """Per field the works missing a value (and those whose first value says nothing), and the
-    works with the most primary coded fields missing or undetermined."""
+    works with the most primary coded fields missing or undetermined. `missing_idx` and
+    `undetermined_idx` list those works as positions in `coverage(...)["works"]` (the same
+    `data.sets.included` order)."""
     atts = atts or attributions(data)
     n = len(data.sets.included)
+    pos = {w: i for i, w in enumerate(data.sets.included)}  # the positions of `coverage.works`
     fields_out: list[dict[str, Any]] = []
     thin: dict[str, list[tuple[str, bool]]] = defaultdict(list)
     for info in sorted(data.miners, key=lambda m: m.name):
@@ -775,6 +778,11 @@ def holes(data: MiningData, atts: Mapping[str, Attributed] | None = None) -> dic
                     "unread": unread,
                     "share_of_read": len(missing_works) / len(a) if a else None,
                     "share_of_included": (len(missing_works) + unread) / n if n else None,
+                    # the papers behind the two counts, as positions in `coverage.works`, so a
+                    # page can recompute them over a subset (the read papers are the miner's
+                    # `coverage` pass-A positions)
+                    "missing_idx": sorted(pos[w] for w in missing_works if w in pos),
+                    "undetermined_idx": sorted(pos[w] for w in gap_works if w in pos),
                 }
             )
             if primary:

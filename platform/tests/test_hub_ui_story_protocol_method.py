@@ -154,7 +154,12 @@ def _craft_protocol(ui: Path) -> dict[str, Any]:
     fp = {"criteria": "a", "screening": "b"}
 
     def ver(
-        pid: str, amd: str | None, changed: list[str], semantic: bool, reason: str
+        pid: str,
+        amd: str | None,
+        changed: list[str],
+        semantic: bool,
+        reason: str,
+        day: str | None = None,
     ) -> dict[str, Any]:
         return {
             "protocol_id": pid,
@@ -167,6 +172,9 @@ def _craft_protocol(ui: Path) -> dict[str, Any]:
             "fingerprints": fp,
             "changed": changed,
             "diff": {k: {"before": None, "after": None, "items": []} for k in changed},
+            "recorded_at": (day or "2026-11-20") + "T09:30:00Z",
+            "recorded_by": "alice" if amd is None else "bob",
+            "recorded_by_kind": "human",
         }
 
     p["versions"] = [
@@ -177,6 +185,7 @@ def _craft_protocol(ui: Path) -> dict[str, Any]:
             ["criteria", "screening"],
             True,
             "Sensitivity was too low, so IN01 was loosened.",
+            "2026-11-23",
         ),
         ver(
             "P@v2",
@@ -184,6 +193,7 @@ def _craft_protocol(ui: Path) -> dict[str, Any]:
             ["rationale"],
             False,
             "Wording of the rationale.",
+            "2026-11-24",
         ),
         ver(
             "P@v3",
@@ -191,6 +201,7 @@ def _craft_protocol(ui: Path) -> dict[str, Any]:
             ["criteria", "miners"],
             True,
             "Added the miner list.",
+            "2026-11-28",
         ),
     ]
     p["deviations"] = [
@@ -289,8 +300,9 @@ def test_protocol_story_chapters_and_numbers_equal_the_payload(
         "4 versions are recorded: the registered plan and 3 amendments, 2 that change the plan and 1 that only reword it."
         in flat
     )
-    for d in ("2026-11-23", "2026-11-24", "2026-11-28"):
+    for d in ("2026-11-20", "2026-11-23", "2026-11-24", "2026-11-28"):
         assert d in flat, d
+    assert "registered 2026-11-20 by alice" in flat and "2026-11-24 by bob" in flat
     assert "Sensitivity was too low, so IN01 was loosened." in flat
     assert "changes the plan" in flat and "wording only" in flat
     assert (

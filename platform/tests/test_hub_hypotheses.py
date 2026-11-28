@@ -286,3 +286,54 @@ def test_the_script_uses_only_the_allow_listed_routes_and_the_served_guard() -> 
     assert "HUB.served" in src and "D.skill" in src
     assert "Proposal" in src and "never evidence" in src
     assert "outerHTML" not in src and "document.write" not in src
+
+
+def test_leads_hypotheses_and_reviews_carry_event_dates_and_actors(
+    project: Project, human: Actor, populated: dict[str, str]
+) -> None:
+    from sqlalchemy import text
+
+    p = payload(project)
+    with project.index.connect() as conn:
+        ev = {
+            str(i): (str(ts), str(actor), str(kind))
+            for i, ts, actor, kind in conn.execute(
+                text("SELECT id, ts, actor_id, actor_kind FROM events")
+            )
+        }
+        lead_rows = {
+            str(r[0]): (str(r[1]), None if r[2] is None else str(r[2]))
+            for r in conn.execute(text("SELECT lead_id, event_id, decision_event_id FROM leads"))
+        }
+    leads = {x["lead_id"]: x for s in p["leads"]["by_state"].values() for x in s}
+    assert set(leads) == set(lead_rows)
+    for lid, lead in leads.items():
+        rec, dec = lead_rows[lid]
+        at, by, kind = ev[rec]
+        assert lead["recorded"] == {"at": at, "by": by, "kind": kind}
+        if dec is None:
+            assert lead["decided"] is None
+        else:
+            at, by, kind = ev[dec]
+            assert lead["decided"] == {"at": at, "by": by, "kind": kind}
+    assert leads[populated["open"]]["decided"] is None
+    assert leads[populated["discarded"]]["decided"] is not None
+    # a decision made now is dated and attributed to the researcher
+    hh.decide_lead_act(
+        project,
+        human,
+        {"lead_id": populated["open"], "decision": "discard", "reason": "out-of-scope"},
+    )
+    decided = payload(project)["leads"]["by_state"]["discarded"]
+    mine = next(x for x in decided if x["lead_id"] == populated["open"])
+    assert mine["decided"]["by"] == human.id and mine["decided"]["kind"] == "human"
+    assert mine["decided"]["at"] >= mine["recorded"]["at"]
+    [h] = p["hypotheses"]["items"]
+    assert h["drafted"]["by"] == DRAFTER.id and h["drafted"]["kind"] == "agent"
+    assert h["registered"] is None and h["abandoned"] is None and h["review_dates"] == []
+    served = review_next(project, CRITIC)
+    assert served is not None
+    record_review(project, CRITIC, served.task_id, verdict("revise", falsifiable="fail"))
+    [h] = payload(project)["hypotheses"]["items"]
+    assert len(h["review_dates"]) == 1 and h["last_review"]["at"] == h["review_dates"][0]
+    assert h["last_review"]["by"] == CRITIC.id

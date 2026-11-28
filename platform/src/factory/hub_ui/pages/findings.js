@@ -20,13 +20,17 @@ HUB.load(['shell', 'findings']).then(d => {
     if (!scopeOn()) { cards = ORIG.cards; cyc = ORIG.cyc; opn = ORIG.opn; clm = ORIG.clm; return; }
     const keep = ids => (ids || []).filter(id => SIDS.has(id));
     const keepQ = q => Object.fromEntries(Object.entries(q || {}).filter(([id]) => SIDS.has(id)));
-    cards = ORIG.cards.map(c => ({ ...c, ids: keep(c.ids), evidence: (c.evidence || []).filter(e => SIDS.has(e.work)) }));
+    /* a card whose payload lists the denominator's papers (`rest_ids`, the denominator minus `ids`) is recomputed over the papers in scope */
+    cards = ORIG.cards.map(c => { const ids = keep(c.ids), nc = { ...c, ids, evidence: (c.evidence || []).filter(e => SIDS.has(e.work)) };
+      if (Array.isArray(c.rest_ids)) { nc.numerator = ids.length; nc.denominator = ids.length + keep(c.rest_ids).length; nc.recomputed = true; }
+      return nc; });
+    const ofIds = Array.isArray(ORIG.cyc.of_ids) ? keep(ORIG.cyc.of_ids) : null;
     const stages = (ORIG.cyc.stages || []).map(s => {
       const ids = keep(s.ids), techniques = (s.techniques || []).map(t => { const ti = keep(t.ids); return { ...t, ids: ti, n: ti.length, quotes: keepQ(t.quotes) }; });
-      return { ...s, ids, automated: ids.length, quotes: keepQ(s.quotes), techniques, techniques_used: techniques.filter(t => t.n).length };
+      return { ...s, ids, automated: ids.length, of: ofIds ? ofIds.length : s.of, quotes: keepQ(s.quotes), techniques, techniques_used: techniques.filter(t => t.n).length };
     });
     const top = Math.max(1, ...stages.map(s => s.automated));
-    cyc = { ...ORIG.cyc, stages: stages.map(s => ({ ...s, share: s.automated / top })), _top: top };
+    cyc = { ...ORIG.cyc, stages: stages.map(s => ({ ...s, share: s.automated / top })), _top: top, _of: !!ofIds };
     const seg = b => { const segments = (b.segments || []).map(x => { const ids = keep(x.ids); return { ...x, ids, n: ids.length }; }); return { ...b, segments, n: segments.reduce((a, x) => a + x.n, 0) }; };
     const groups = (ORIG.opn.groups || []).map(g => { const code = seg(g.code), data = seg(g.data);
       return { ...g, code, data, n: new Set([...code.segments, ...data.segments].flatMap(x => x.ids)).size }; });
@@ -236,10 +240,11 @@ HUB.load(['shell', 'findings']).then(d => {
       /* with a scope: the papers in scope behind the card; the sentence, share and distribution are whole-corpus */
       const wholeChart = ['no_human', 'full_lifecycle', 'iterative_loop', 'compare_with_humans'].includes(c.rule);
       const k = (ORIG.cards.find(x => x.rule === c.rule) || { ids: [] }).ids.length;
-      if (c.rule !== 'most_varied_stage') { m.big = c.ids.length; m.unit = ''; m.line = `${fmt(c.ids.length)} of ${fmt(k)} papers behind this card are in scope`; }
+      if (c.recomputed) { m.big = pctN(c.numerator, c.denominator); m.unit = '%'; m.line = `${fmt(c.numerator)} of ${fmt(c.denominator)} papers in scope`; }
+      else if (c.rule !== 'most_varied_stage') { m.big = c.ids.length; m.unit = ''; m.line = `${fmt(c.ids.length)} of ${fmt(k)} papers behind this card are in scope`; }
       else m.line = `techniques used at the stage, in scope · ${m.line}`;
       if (wholeChart) m.chart += `<div class="nn">${SCOPE.label('corpus')} The distribution counts every included paper.</div>`;
-      m.sayLabel = ' ' + SCOPE.label('corpus') + ' <span class="nn">Statement and share are over the whole corpus.</span>';
+      m.sayLabel = c.recomputed ? ' ' + SCOPE.label('corpus') + ' <span class="nn">The sentence is over the whole corpus; the figure above is over the papers in scope.</span>' : ' ' + SCOPE.label('corpus') + ' <span class="nn">Statement and share are over the whole corpus.</span>';
     }
     return m;
   }
@@ -307,7 +312,7 @@ HUB.load(['shell', 'findings']).then(d => {
   function cardRows(c) {
     const on = scopeOn(), tot = (c.distribution || []).reduce((a, x) => a + x.n, 0);
     if ((c.distribution || []).length) return { rows: c.distribution.map(x => ({ label: pretty(x.value), value: x.n, of: tot, tone: x.hit ? 'acc' : 'dim' })), whole: true, label: 'Papers by value' };
-    if (c.rule === 'least_automated_stage') return { rows: (cyc.stages || []).map(s => ({ label: s.label, value: s.automated, of: on ? undefined : s.of, tone: 'acc' })), whole: false, label: 'Papers that automate each stage' };
+    if (c.rule === 'least_automated_stage') return { rows: (cyc.stages || []).map(s => ({ label: s.label, value: s.automated, of: on && !cyc._of ? undefined : s.of, tone: 'acc' })), whole: false, label: 'Papers that automate each stage' };
     if (c.rule === 'most_varied_stage') return { rows: (cyc.stages || []).map(s => ({ label: s.label, value: s.techniques_used, tone: 'acc' })), whole: false, label: 'Techniques used, by stage', unit: 'techniques' };
     if (c.rule === 'benchmark_validation') return { rows: (clm.columns || []).map(k => ({ label: k.label, value: (clm.column_totals || {})[k.key] || 0, of: clm.n, tone: 'acc' })), whole: false, label: 'Papers by strongest validation' };
     if (c.rule === 'data_release') { const g = (opn.groups || [])[0], b = g ? g.data : null; return { rows: b ? b.segments.map(x => ({ label: x.label, value: x.n, of: b.n, tone: 'acc' })) : [], whole: false, label: 'Papers by data release status' }; }
@@ -320,7 +325,8 @@ HUB.load(['shell', 'findings']).then(d => {
     for (const c of cards.filter(x => x.available)) {
       const orig = ORIG.cards.find(x => x.rule === c.rule) || c, inScope = c.ids.length, k = orig.ids.length, r = cardRows(c);
       const evW = new Set((c.evidence || []).map(e => e.work)).size, say = sayText(c).replace(/[.\s]+$/, '');
-      const lead = on ? `${k > 0 ? xofy(inScope, k, 'of the papers behind this finding are in scope') : 'No paper behind this finding is in scope'}. Over the whole corpus: ${xofy(c.numerator, c.denominator, 'papers')}.`
+      const lead = on && c.recomputed ? `${xofy(c.numerator, c.denominator, 'papers')} in scope count towards this finding.`
+        : on ? `${k > 0 ? xofy(inScope, k, 'of the papers behind this finding are in scope') : 'No paper behind this finding is in scope'}. Over the whole corpus: ${xofy(c.numerator, c.denominator, 'papers')}.`
         : `${xofy(c.numerator, c.denominator, 'papers')} count towards this finding: ${say}.`;
       add({ id: 'card-' + kebab(c.rule), kicker: c.title || pretty(c.rule), title: c.title || pretty(c.rule), lead, count: `${num(c.evidence.length)} quotation${c.evidence.length === 1 ? '' : 's'}`,
         info: info(`<b>How this is computed</b>${esc(c.how)}<p>${esc(popText(c.population))}.</p>`, 'How this number is computed'),
@@ -331,9 +337,9 @@ HUB.load(['shell', 'findings']).then(d => {
     if (stages.length) {
       const best = stages.slice().sort((a, b) => b.automated - a.automated)[0];
       add({ id: 'cycle', kicker: 'The research cycle', title: 'How far each stage is automated',
-        lead: `${on ? `${num(best.automated)} papers in scope automate ${best.label.toLowerCase()}, the most of any stage` : `${xofy(best.automated, best.of, 'papers')} automate ${best.label.toLowerCase()}, the most of any stage`}.`,
+        lead: `${on && !cyc._of ? `${num(best.automated)} papers in scope automate ${best.label.toLowerCase()}, the most of any stage` : `${xofy(best.automated, best.of, 'papers')} automate ${best.label.toLowerCase()}, the most of any stage`}.`,
         count: `${num(stages.length)} stages`, info: info(stagesInfo, 'About the research cycle'),
-        body: CHK.hbars(stages.map(s => ({ label: s.label, value: s.automated, of: on ? undefined : s.of, tone: 'acc' })), { label: 'Papers that automate each stage' }) });
+        body: CHK.hbars(stages.map(s => ({ label: s.label, value: s.automated, of: on && !cyc._of ? undefined : s.of, tone: 'acc' })), { label: 'Papers that automate each stage' }) });
     }
     const all = (opn.groups || []).find(g => g.key === 'all');
     if (all && all.n > 0) {

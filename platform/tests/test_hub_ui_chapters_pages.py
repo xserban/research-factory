@@ -168,6 +168,7 @@ def test_neutral_project_loses_the_chapters_it_has_no_data_for(built: Path, tmp_
         }
     ]
     pipe["heartbeat"] = []
+    pipe["timeline"] = {}
     pipe["stages"] = []
     pipe["activity"]["passes"] = []
     _rewrite(built, "pipeline", pipe)
@@ -177,3 +178,16 @@ def test_neutral_project_loses_the_chapters_it_has_no_data_for(built: Path, tmp_
     assert "40 items gathered" in flat and "Harvest" in flat
     for word in ("Miner passes", "What the miners have read", "Extraction", "failed to load"):
         assert word not in flat, word
+
+
+def test_pipeline_over_time_draws_one_plot_per_stage(built: Path, tmp_path: Path) -> None:
+    pipe = _payload(built, "pipeline")
+    tl = pipe["timeline"]
+    shown = [k for k, v in tl["stages"].items() if any(v)]
+    assert shown
+    dom = _dom(f"file://{built}/pipeline.html", tmp_path)
+    labels = re.findall(r'aria-label="([^"]+ per (?:day|month))"', dom)
+    assert len(labels) >= len(shown), (labels, shown)
+    flat = _text(dom[dom.index('id="ch-activity"') :])
+    for k in shown:
+        assert f"{sum(tl['stages'][k]):,}" in flat, k

@@ -368,7 +368,15 @@ td button[data-unread]{height:26px;padding:0 10px;font-size:var(--t-xs)}
     const add = c => { c.n = chs.length + 1; chs.push(c); };
     const desc = (rows, k = 'value') => rows.slice().sort((a, b) => b[k] - a[k] || String(a.label).localeCompare(String(b.label)));
     const SHOW = 12, more = (n, noun) => n > 0 ? `<p class="ch-cap">${num(n)} more ${noun} not shown; the details tab has them all.</p>` : '';
-    const whole = scopeOn() ? `<p class="ch-cap">${slab('corpus')} These counts cover every included paper the miner read, not only the papers in scope.</p>` : '';
+    /* a field that lists the papers behind its blanks and gaps (positions in the coverage works) is recomputed over the
+       papers in scope: read = the miner's pass-A papers in scope; a field without the lists keeps the whole corpus */
+    const scoped = f => {
+      if (!scopeOn() || !Array.isArray(f.missing_idx) || !Array.isArray(f.undetermined_idx)) return f;
+      const cm = covRows.find(m => m.n === f.miner), inS = i => covInScope.has(covWorks[i]);
+      return Object.assign({}, f, {read: cm ? cm.A.size : 0, missing: f.missing_idx.filter(inS).length, undetermined: f.undetermined_idx.filter(inS).length, rescoped: true});
+    };
+    const holeFields = (M.holes.fields || []).map(scoped);
+    const whole = scopeOn() && holeFields.some(f => !f.rescoped && f.read > 0) ? `<p class="ch-cap">${slab('corpus')} These counts cover every included paper the miner read, not only the papers in scope.</p>` : '';
     const goDetails = (view, text) => `<p class="ch-cap"><button type="button" class="chip" data-goto="${view}">${esc(text)}</button></p>`;
     const miners = covRows.filter(m => m.A.size > 0 || m.B.size > 0);
     if (N > 0 && miners.length) {
@@ -387,7 +395,7 @@ td button[data-unread]{height:26px;padding:0 10px;font-size:var(--t-xs)}
         body: CHK.hbars(two.slice(0, SHOW), {label: 'First readings checked by a second reading, by miner'}) + more(two.length - SHOW, 'miners')});
     }
     /* 3 and 4. blanks and gaps per column, from the holes payload (whole corpus) */
-    const fields = (M.holes.fields || []).filter(f => f.read > 0).map(f => Object.assign({label: fname(f.field) + ' · ' + mname(f.miner)}, f));
+    const fields = holeFields.filter(f => f.read > 0).map(f => Object.assign({label: fname(f.field) + ' · ' + mname(f.miner)}, f));
     if (fields.length) {
       const full = fields.filter(f => f.missing === 0).length, byBlank = fields.slice().sort((a, b) => b.missing / b.read - a.missing / a.read || b.missing - a.missing || a.key.localeCompare(b.key)), w = byBlank[0];
       add({id: 'columns', kicker: 'The columns', title: 'How full the columns are',

@@ -69,6 +69,8 @@ def _group(
         "median_turns": 4,
         "median_duration_s": 12.0,
         "per_unit": {"input": tin, "output": tout, "cache_read": None, "cache_write": None},
+        "input_tokens": tin * units,
+        "output_tokens": tout * units,
     }
 
 
@@ -89,6 +91,10 @@ def _run(
     }
 
 
+def flat_of(dom: str) -> str:
+    return _text(dom)
+
+
 def _craft_costs(ui: Path) -> dict[str, Any]:
     c: dict[str, Any] = _payload(ui, "costs")
     c["groups"] = [
@@ -105,7 +111,12 @@ def _craft_costs(ui: Path) -> dict[str, Any]:
         _run(6, "2026-11-04", "screen", "m1", None, 2.0),
     ]
     c["summary"] = {**c["summary"], "runs": 6, "units": 60, "cost": 10.0}
-    c["over_time"] = {"days": [], "by_stage": {}, "by_model": {}}
+    c["over_time"] = {
+        "days": ["2026-11-01", "2026-11-02", "2026-11-04"],
+        "by_stage": {},
+        "by_model": {},
+        "by_miner": {"m-a": [6.0, 0.0, 0.0], "m-b": [0.0, 2.0, 0.0]},
+    }
     _rewrite(ui, "costs", c)
     shell = _payload(ui, "shell")
     shell["prisma"] = {"identified": 40, "included": 4, "read_in_full": 0, "screened": 40}
@@ -129,9 +140,20 @@ def test_costs_story_is_the_default_and_the_old_tabs_stay(built: Path, tmp_path:
 def test_costs_story_chapters_and_numbers_equal_the_payload(built: Path, tmp_path: Path) -> None:
     _craft_costs(built)
     dom = _dom(f"file://{built}/costs.html", tmp_path)
-    assert _chapters(dom) == ["ch-runs", "ch-miner", "ch-model", "ch-pass", "ch-dear", "ch-paper"]
+    assert _chapters(dom) == [
+        "ch-runs",
+        "ch-miner",
+        "ch-minertime",
+        "ch-model",
+        "ch-pass",
+        "ch-dear",
+        "ch-paper",
+    ]
     kicks = re.findall(r'class="ch-kick">(\d\d) ·', dom)
-    assert kicks == [f"{i:02d}" for i in range(1, 7)]
+    assert kicks == [f"{i:02d}" for i in range(1, 8)]
+    # token totals are the payload's sums: m-a 1000 x 30 in, m-b 500 x 10 in
+    assert "Input tokens in total" in flat_of(dom) and "30,000" in flat_of(dom)
+    assert "2 miners reported a cost over 3 days; m-a cost the most, $6.00." in flat_of(dom)
     flat = _text(dom)
     assert "6 runs were recorded over 3 days; the busiest day, 2026-11-01, had 3." in flat
     # money exactly as the payload reports it, against the whole reported cost
@@ -161,6 +183,7 @@ def test_costs_story_leaves_out_chapters_without_data(built: Path, tmp_path: Pat
     for g in c["groups"]:
         g["cost"] = None
     c["summary"]["cost"] = None
+    c["over_time"] = {"days": [], "by_stage": {}, "by_model": {}, "by_miner": {}}
     _rewrite(built, "costs", c)
     dom = _dom(f"file://{built}/costs.html", tmp_path)
     assert _chapters(dom) == ["ch-runs"]
@@ -169,7 +192,7 @@ def test_costs_story_leaves_out_chapters_without_data(built: Path, tmp_path: Pat
 def test_costs_story_reduced_motion_shows_everything_at_once(built: Path, tmp_path: Path) -> None:
     _craft_costs(built)
     dom = _dom(f"file://{built}/costs.html", tmp_path, "--force-prefers-reduced-motion")
-    assert len(_chapters(dom)) == 6 and "ch-js" not in dom
+    assert len(_chapters(dom)) == 7 and "ch-js" not in dom
     tags = re.findall(r"<[a-z]+ [^>]*data-reveal[^>]*>", dom)
     assert tags and all("ch-in" in t for t in tags), [t for t in tags if "ch-in" not in t][:2]
 
@@ -278,6 +301,28 @@ def _craft_living(ui: Path) -> dict[str, Any]:
         ],
     }
     lv["horizon"]["sources"] = [{"source": "arxiv", "latest_search": "2026-11-17", "days_ago": 11}]
+    lv["cycles"] = [
+        {
+            "cycle_id": "cyc_1",
+            "started_at": "2026-11-10T09:00:00Z",
+            "finished_at": "2026-11-10T10:00:00Z",
+            "status": "complete",
+            "found": 40,
+            "new": 12,
+            "screened": 10,
+            "included": 4,
+        },
+        {
+            "cycle_id": "cyc_2",
+            "started_at": "2026-11-17T09:00:00Z",
+            "finished_at": "2026-11-17T10:00:00Z",
+            "status": "complete",
+            "found": 25,
+            "new": 5,
+            "screened": 5,
+            "included": 3,
+        },
+    ]
     fams = lv["families"]
     first, second = fams[0], fams[1]
     lv["heartbeat"] = {
@@ -305,6 +350,7 @@ def _no_living_data(ui: Path) -> None:
         "sources": [],
     }
     lv["horizon"]["sources"] = []
+    lv["cycles"] = []
     lv["heartbeat"] = {
         "total": 0,
         "first_day": None,
@@ -394,3 +440,15 @@ def test_living_page_clicks_raise_no_script_error(built: Path) -> None:
     _craft_living(built)
     result = _drive(built / "living.html")
     assert result["done"] and not result["errors"], result["errors"][:5]
+
+
+def test_living_story_cycle_chapter_draws_per_cycle_columns(built: Path, tmp_path: Path) -> None:
+    _craft_living(built)
+    dom = _dom(f"file://{built}/living.html", tmp_path)
+    flat = _text(dom[dom.index('id="ch-cycles"') : dom.index('id="ch-found"')])
+    assert (
+        "2 cycles: 65 records found, 17 new after deduplication, 7 of 15 screened works included"
+        in flat
+    )
+    assert 'aria-label="Records found per watch cycle"' in dom
+    assert 'aria-label="New works per watch cycle, by screening outcome"' in dom

@@ -289,6 +289,64 @@ def heartbeat(project: Project, days: int = HEARTBEAT_DAYS) -> list[list[Any]]:
     return [[str(d), int(n)] for d, n in reversed(rows)]
 
 
+DAY_GRAIN_MAX: Final = 60
+"""More distinct event days than this and the timeline is bucketed by month."""
+
+
+def _grain(days: list[str]) -> tuple[str, int]:
+    """(`day`, 10) or (`month`, 7): the grain and the length of the `ts` prefix that keys it."""
+    return ("day", 10) if len(set(days)) <= DAY_GRAIN_MAX else ("month", 7)
+
+
+def timeline(project: Project) -> dict[str, Any]:
+    """Per-stage counts over time, from the index only, and exclusion reasons per stage.
+
+    Stages: found (records retrieved by search runs, at the run start), screened and included
+    (current screening decisions at any stage, by the decision's event time), converted (document
+    conversions) and mined (current pass-A rows of registered miners). `exclusions` maps stage to
+    criterion to the number of current exclude verdicts. Series align with `periods`."""
+    with project.index.connect() as conn:
+        days = [
+            str(r[0]) for r in conn.execute(text("SELECT DISTINCT substr(ts,1,10) FROM events"))
+        ]
+        grain, width = _grain(days)
+        queries = {
+            "found": "SELECT substr(started_at,1,:w), COALESCE(SUM(retrieved_count),0) "
+            "FROM runs GROUP BY 1",
+            "screened": "SELECT substr(e.ts,1,:w), COUNT(*) FROM decisions d JOIN events e "
+            "ON e.id = d.event_id WHERE d.superseded_by IS NULL GROUP BY 1",
+            "included": "SELECT substr(e.ts,1,:w), COUNT(*) FROM decisions d JOIN events e "
+            "ON e.id = d.event_id WHERE d.superseded_by IS NULL AND d.verdict = 'include' "
+            "GROUP BY 1",
+            "converted": "SELECT substr(e.ts,1,:w), COUNT(*) FROM document_conversions c "
+            "JOIN events e ON e.id = c.event_id GROUP BY 1",
+            "mined": "SELECT substr(e.ts,1,:w), COUNT(*) FROM extraction_rows r JOIN events e "
+            "ON e.id = r.event_id WHERE r.superseded_by IS NULL AND r.pass_label = 'A' "
+            "AND r.schema_ref LIKE 'm-%' GROUP BY 1",
+        }
+        found: dict[str, dict[str, int]] = {}
+        for key, sql in queries.items():
+            found[key] = {
+                str(p): int(n) for p, n in conn.execute(text(sql), {"w": width}) if p is not None
+            }
+        reasons = conn.execute(
+            text(
+                "SELECT stage, COALESCE(criterion, ''), COUNT(*) FROM decisions "
+                "WHERE superseded_by IS NULL AND verdict = 'exclude' GROUP BY 1, 2"
+            )
+        ).all()
+    periods = sorted({p for by in found.values() for p in by})
+    exclusions: dict[str, dict[str, int]] = {}
+    for stage, criterion, n in reasons:
+        exclusions.setdefault(str(stage), {})[str(criterion) or "none"] = int(n)
+    return {
+        "grain": grain,
+        "periods": periods,
+        "stages": {k: [by.get(p, 0) for p in periods] for k, by in found.items()},
+        "exclusions": exclusions,
+    }
+
+
 def page_cards() -> list[dict[str, str]]:
     """One card per hub page: id, title and what it holds (from `hub_ui.PAGES`)."""
     from factory.services import hub_ui
@@ -390,6 +448,7 @@ def build(ctx: HubContext) -> dict[str, Any]:
         "pages": page_cards(),
         "next_actions": _guard(lambda: next_actions(project)),
         "heartbeat": _guard(lambda: heartbeat(project)),
+        "timeline": _guard(lambda: timeline(project)),
         "stages": stage_rows,
         "unit_cap": {
             "default": runner_service.DEFAULT_UNIT_CAP,

@@ -116,12 +116,12 @@ def test_findings_counts_follow_the_scope_and_shares_are_labelled(
     assert card["available"]
     behind = sum(1 for i in card["ids"] if i in F_IN)
     assert behind < len(card["ids"]), "the cut must change the card"
-    # without a scope the card is a share; with one it counts the papers in scope behind it, never the share
+    # without a scope the card is a share; with one, the card lists its denominator's papers (`rest_ids`),
+    # so the share is recomputed over the papers in scope
     assert _big(whole, "no_human") == round(100 * card["numerator"] / card["denominator"])
-    assert _big(scoped, "no_human") == behind
-    assert f"{behind} of {len(card['ids'])} papers behind this card are in scope" in _plain(
-        _card(scoped, "no_human")
-    )
+    rest = sum(1 for i in card["rest_ids"] if i in F_IN)
+    assert _big(scoped, "no_human") == round(100 * behind / (behind + rest))
+    assert f"{behind} of {behind + rest} papers in scope" in _plain(_card(scoped, "no_human"))
     # the sentence, the share and the value distribution are whole-corpus aggregates: labelled
     assert 'data-kind="corpus"' in _card(scoped, "no_human") and "whole corpus" in _card(
         scoped, "no_human"

@@ -6,7 +6,9 @@ Invariants:
   deviation list and the screening reasons; it never recomputes a count a service already has.
 - Versions: the first recorded spec, then each amendment in recording order. A version's section
   fingerprints are the first 8 hex digits of the SHA-256 of the canonical JSON of that section of
-  the spec (sorted keys, unset fields left out). A diff compares the spec in force before the
+  the spec (sorted keys, unset fields left out). Each version carries `recorded_at` (the event
+  timestamp, the first version's included), `recorded_by` (the user, else the actor id) and
+  `recorded_by_kind`. A diff compares the spec in force before the
   amendment with the amended spec, section by section. Seeds never appear in any of it.
 - A panel that fails is reported in `errors` under its name and replaced by an empty value; the
   others still build.
@@ -205,10 +207,28 @@ def version_history(project: Project) -> list[dict[str, Any]]:
     project.index.sync()
     with project.index.connect() as conn:
         first = conn.execute(
-            text("SELECT protocol_id, spec FROM protocols ORDER BY event_id LIMIT 1")
+            text("SELECT protocol_id, spec, event_id FROM protocols ORDER BY event_id LIMIT 1")
         ).one_or_none()
+        stamps = {
+            str(i): (str(ts), str(kind), str(actor))
+            for i, ts, kind, actor in conn.execute(
+                text(
+                    "SELECT id, ts, actor_kind, COALESCE(user, actor_id) FROM events "
+                    "WHERE type IN ('protocol.recorded', 'protocol.amended')"
+                )
+            )
+        }
+        amend_ids = [
+            str(r[0])
+            for r in conn.execute(text("SELECT event_id FROM amendments ORDER BY event_id"))
+        ]
     if first is None:
         return []
+
+    def stamp(event_id: str | None) -> dict[str, str | None]:
+        at, kind, who = stamps.get(str(event_id), (None, None, None))
+        return {"recorded_at": at, "recorded_by": who, "recorded_by_kind": kind}
+
     spec = _sections(ProtocolSpec.model_validate_json(str(first[1])))
     out: list[dict[str, Any]] = [
         {
@@ -222,9 +242,10 @@ def version_history(project: Project) -> list[dict[str, Any]]:
             "fingerprints": {k: fingerprint(v) for k, v in spec.items()},
             "changed": [],
             "diff": {},
+            **stamp(str(first[2])),
         }
     ]
-    for amendment in protocol.list_amendments(project):
+    for n, amendment in enumerate(protocol.list_amendments(project)):
         after = _sections(amendment.spec)
         changed = sorted(k for k in spec.keys() | after.keys() if spec.get(k) != after.get(k))
         out.append(
@@ -240,6 +261,7 @@ def version_history(project: Project) -> list[dict[str, Any]]:
                 "fingerprints": {k: fingerprint(v) for k, v in after.items()},
                 "changed": changed,
                 "diff": {k: section_diff(spec.get(k), after.get(k)) for k in changed},
+                **stamp(amend_ids[n] if n < len(amend_ids) else None),
             }
         )
         spec = after

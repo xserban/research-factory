@@ -13,6 +13,9 @@ HUB.load(['shell', 'pipeline']).then(d => {
   const STATUS = ok(D.status) ? D.status : {};
   const STATIONS = ok(D.stations) ? D.stations : [];
   const HEART = Array.isArray(D.heartbeat) ? D.heartbeat : [];
+  const TL = D.timeline && Array.isArray(D.timeline.periods) && D.timeline.stages ? D.timeline : null;
+  const TL_STAGES = [['found', 'Records found', 'acc'], ['screened', 'Records screened', 'inc'], ['included', 'Included', 'l-applied'], ['converted', 'Texts converted', 'l-benchmark'], ['mined', 'Rows mined', 'l-core']];
+  const tlShown = () => TL ? TL_STAGES.filter(t => (TL.stages[t[0]] || []).some(v => v > 0)) : [];
   const STAGES = D.stages || [];
   const CAP = D.unit_cap || { default: 25, max: 200 };
   const Q = ok(D.queue) ? D.queue : { items: [], pending: {}, columns: [], progress: {}, stage_counts: {}, by_stage: {} };
@@ -440,7 +443,17 @@ HUB.load(['shell', 'pipeline']).then(d => {
           + `<p class="ch-cap"><button type="button" class="chip" data-tab="control">Open the control room</button></p>` });
     }
     /* 5. activity over time */
-    if (HEART.length) {
+    const tls = tlShown();
+    if (tls.length) {
+      const per = TL.grain === 'month' ? 'month' : 'day';
+      const parts = tls.map(t => `${CHK.num(sumOf(TL.stages[t[0]]))} ${t[1].toLowerCase()}`);
+      const ex = TL.exclusions || {};
+      const exTotal = sumOf(Object.values(ex).map(by => sumOf(Object.values(by))));
+      add({ id: 'activity', kicker: 'Over time', title: `Each stage per ${per}`, lead: `${parts.join('; ')}, over ${CHK.num(TL.periods.length)} ${per}s.${exTotal ? ` ${CHK.num(exTotal)} exclusions are recorded with a reason.` : ''}`, count: `${CHK.num(TL.periods.length)} ${per}s`,
+        info: inf(M.heartbeat, 'About the timeline'),
+        body: tls.map(t => CHK.slot('tl-' + t[0], t[1] + ' per ' + per)).join('')
+          + Object.keys(ex).sort().map(stg => `<p class="ch-cap">Exclusions at ${esc(String(stg).replace(/_/g, ' '))}: ${Object.entries(ex[stg]).sort((a, b) => b[1] - a[1]).map(e => `${esc(e[0])} ${CHK.num(e[1])}`).join(', ')}.</p>`).join('') });
+    } else if (HEART.length) {
       const counts = HEART.map(x => x[1]), total = sumOf(counts), top = counts.indexOf(Math.max(...counts));
       const lead = `${CHK.xofy(total, STATUS.events_total, 'events recorded')} over ${CHK.num(HEART.length)} days; the busiest day was ${HEART[top][0]} (${CHK.num(counts[top])}).`;
       add({ id: 'activity', kicker: 'Over time', title: 'Events per day', lead, count: `${CHK.num(HEART.length)} days`,
@@ -462,8 +475,13 @@ HUB.load(['shell', 'pipeline']).then(d => {
     if (storyView) { storyView.destroy(); storyView = null; }
     const host = main.querySelector('#pl-story');
     if (!host || !CHK) return;
-    storyView = CHK.mount(host, { tip: H.tip, draw: { beat: w => CHK.columns({ width: w, label: 'Events recorded per day', unit: 'events',
-      cats: HEART.map(x => ({ label: String(x[0]).slice(5), long: String(x[0]) })), series: [{ key: 'events', label: 'events', tone: 'acc', values: HEART.map(x => x[1]) }] }) } });
+    const draw = { beat: w => CHK.columns({ width: w, label: 'Events recorded per day', unit: 'events',
+      cats: HEART.map(x => ({ label: String(x[0]).slice(5), long: String(x[0]) })), series: [{ key: 'events', label: 'events', tone: 'acc', values: HEART.map(x => x[1]) }] }) };
+    tlShown().forEach(t => {
+      draw['tl-' + t[0]] = w => CHK.columns({ width: w, height: 180, label: t[1] + ' per ' + TL.grain, unit: t[1].toLowerCase(),
+        cats: TL.periods.map(p => ({ label: TL.grain === 'day' ? p.slice(5) : p, long: p })), series: [{ key: t[0], label: t[1].toLowerCase(), tone: t[2], values: TL.stages[t[0]] }] });
+    });
+    storyView = CHK.mount(host, { tip: H.tip, draw });
   }
 
   function render() {
