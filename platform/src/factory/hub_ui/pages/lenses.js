@@ -82,12 +82,15 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     residual: ['Residual', 'How far a cell is from its expected count, in standard steps: (found - expected) divided by the square root of expected. Beyond +2 or -2 is clearly more or less than chance.'],
     hop: ['Hop', 'One citation step. At hop 1 a paper cites, or is cited by, the focus paper directly; hop 2 is one step further out.'],
     coded: ['Coded', 'A paper whose value for this field a miner has recorded, with the sentence it was based on.'],
-    chain: ['Design chain', 'One paper’s path through the four fields: technique, architecture, automated span and human role.'],
+    chain: ['Design chain', 'One paper’s path through four of the fields the project’s miners record, left to right.'],
     gini: ['Gini coefficient', 'A measure of concentration: 0 when every paper is cited equally, close to 1 when a few papers receive nearly all citations.'],
     cramer: ['Cramér’s V', 'Strength of association between two coded fields, from 0 (unrelated) to 1 (one fixes the other). Corrected for small samples.'],
   });
-  const FLD = { technique: 'Technique', architecture: 'Architecture', span: 'Automated span', human: 'Human role', layer: 'Layer' };
-  const FNAME = { technique: T('technique', 'technique'), architecture: T('architecture', 'architecture'), span: T('span', 'automated span'), human: T('human', 'human role'), layer: T('layer', 'layer') };
+  /* The project's own field names (the payload's `fields`); generic where it names none. */
+  const OWN = Object.fromEntries(((H.RF && H.RF.fields) || []).map(([k, l]) => [k, l]));
+  const fieldName = k => OWN[k] || 'Field';
+  const FLD = { technique: fieldName('technique'), architecture: fieldName('architecture'), span: fieldName('span'), human: fieldName('human'), layer: 'Layer' };
+  const FNAME = { technique: T('technique', FLD.technique.toLowerCase()), architecture: T('architecture', FLD.architecture.toLowerCase()), span: T('span', FLD.span.toLowerCase()), human: T('human', FLD.human.toLowerCase()), layer: T('layer', 'layer') };
   const NC = 'Not coded', REST = 'Rest';
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const monthName = w => (w.month ? MON[w.month - 1] + ' ' : '') + (w.year ?? '');
@@ -173,7 +176,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     adopt: '<svg viewBox="0 0 56 34"><g>' + [0, 1, 2].flatMap(r => [0, 1, 2, 3, 4].map(c => `<rect x="${3 + c * 10.4}" y="${2 + r * 10.4}" width="9" height="9" opacity="${c < r ? .1 : (.3 + c * .12).toFixed(2)}"/>`)).join('') + '</g></svg>',
   };
   const LENSES = [
-    ['matrix', 'Design space'], ['assoc', 'What goes together'], ['chains', 'How systems are built'], ['constellation', 'Lineage'],
+    ['matrix', 'Design space'], ['assoc', 'What goes together'], ['chains', 'How papers are built up'], ['constellation', 'Lineage'],
     ['time', 'Trends'], ['adopt', 'Technique adoption'], ['icicle', 'Taxonomy'], ['wall', 'Evidence'], ['swarm', 'Influence'],
     ['results', 'Results by stage'], ['rate', 'Citation rate'],
   ];
@@ -309,8 +312,8 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     const biggest = cols.map(c => c.filter(x => x.name !== REST && x.name !== NC)[0]);
     const topLinks = C.links.map(l => [...l].sort((a, b) => b[2] - a[2])[0]);
     return {
-      title: 'How systems are built',
-      info: infoPanel('How AI scientist systems are typically put together, from technique through to the human role.',
+      title: 'How papers are built up',
+      info: infoPanel('How the papers typically run through the four fields, left to right.',
         `Each paper is one path through four columns: ${FNAME.technique}, ${FNAME.architecture}, ${FNAME.span} and ${FNAME.human}. Band and node widths show how many papers share a step. Hover a node or band to trace it, click to list its papers. “Rest” pools the less common values.`,
         `${methodsText('chains')} ${fmt(C.n)} papers.`),
       lead: biggest[0] ? `The biggest step in each column is <b>${esc(lab(dims[0], biggest[0].name))}</b>, <b>${esc(lc(lab(dims[1], biggest[1].name)))}</b>, <b>${esc(lc(lab(dims[2], biggest[2].name)))}</b> and <b>${esc(lc(lab(dims[3], biggest[3].name)))}</b>.` : '',
@@ -351,7 +354,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
           hit.addEventListener('focus', touch); hit.addEventListener('blur', () => paint([]));
         }));
         if ((host.clientWidth || W) < Wc) host.insertAdjacentHTML('beforeend', '<p class="meta">Scroll sideways to see all four columns.</p>');
-        host.insertAdjacentHTML('beforeend', '<div class="legend"><span><span class="sw" style="background:var(--acc)"></span>Accent: the band or node you point at</span><span>Last column coloured by human role</span></div>');
+        host.insertAdjacentHTML('beforeend', '<div class="legend"><span><span class="sw" style="background:var(--acc)"></span>Accent: the band or node you point at</span><span>Last column coloured by ' + esc(FLD.human.toLowerCase()) + '</span></div>');
       },
     };
   };
@@ -729,7 +732,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     const hv = w => raw(w, 'human');
     return `<div class="hd"><h3 class="h3" style="margin:0">Papers in this selection</h3>
       <button class="chip" aria-pressed="true" id="clrSel" aria-label="Remove selection: ${esc(res.parts.join(', '))}"><span>+</span> ${esc(res.parts.join(' and '))} <span class="n">${fmt(n)} paper${n === 1 ? '' : 's'}</span><span class="x" aria-hidden="true">×</span></button></div>
-      ${n ? `<div class="scrollx"><table class="t"><thead><tr><th>Title</th><th>Layer</th><th class="c-h">Human role</th><th class="c-m">Month</th><th class="r">Cited</th>${extra ? '<th></th>' : ''}</tr></thead><tbody>
+      ${n ? `<div class="scrollx"><table class="t"><thead><tr><th>Title</th><th>Layer</th><th class="c-h">${esc(FLD.human)}</th><th class="c-m">Month</th><th class="r">Cited</th>${extra ? '<th></th>' : ''}</tr></thead><tbody>
       ${shown.map(w => `<tr tabindex="0" data-open="${esc(w.id)}"><td><span class="ttl">${esc(w.title)}</span><div class="meta2">${esc(lab('human', hv(w)))} · ${esc(monthName(w))}</div></td><td class="lay"><span class="dot" style="background:${H.layerColor(w.layer)}"></span> ${esc(H.layerLabel(w.layer))}</td><td class="c-h"><span class="dot" style="background:${H.humanColor(hv(w))}"></span> ${esc(lab('human', hv(w)))}</td><td class="c-m num">${esc(monthName(w))}</td><td class="r">${w.cited_here}</td>${extra ? `<td>${extra(w)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
       ${n > shown.length ? `<p><button class="btn" id="showAll">Show all ${fmt(n)} papers</button></p>` : ''}` : `<p class="empty">No paper ${scopeOn() ? 'in this scope ' : ''}matches this selection.${scopeOn() ? '' : ' This combination is a gap in the corpus.'}</p>`}`;
   }
@@ -802,7 +805,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
         return col.length ? `<div><p class="ch-sub">${esc(dimName(d))}</p>${CHK.hbars(col.map(([name, n]) => ({ label: lab(d, name), value: n, of: C.n, tone: 'acc' })), { label: `Papers by ${dimName(d).toLowerCase()}`, max: C.n, unit: 'papers' })}</div>` : '';
       }).filter(Boolean);
       if (!parts.length) return null;
-      return { kicker: 'How systems are built', title: 'The steps of a typical design', lens: 'chains',
+      return { kicker: 'How papers are built up', title: 'The steps of a typical design', lens: 'chains',
         lead: leadOf('chains', `${num(C.n)} papers, followed through ${num(C.dims.length)} fields: ${C.dims.map(d => dimName(d).toLowerCase()).join(', ')}.`),
         count: `${num(C.dims.length)} fields`, ...infoFor('chains', 'About the design chains'),
         body: parts.join('') + `<p class="ch-cap">The five most common values of each field (not the pooled “rest” and not the papers without a value).</p>` + whole() };
