@@ -1,6 +1,7 @@
 /* Ideas page: the lineage of ideas. Payload: shell, ideas (services/hub_ideas.py). Every number is computed in the
    payload; this script only draws and lists. EXPLORATORY: items and relations were read and proposed by agents and are
-   proposals until you confirm them. Tabs: Graph, Lineage path, Needs your decision. Hash: tab, sel, path, rej, cit.
+   proposals until you confirm them. Tabs: The story (default; chapters from the HUB_CH kit, whole pass), Graph, Lineage path,
+   Needs your decision. Hash: tab, sel, path, rej, cit; a hash with any of them and no tab opens the Graph, as before the story tab.
    Acts (served hub only): confirm or reject a relation or an idea, with a written reason; the service refuses a
    decision from the session that proposed it. */
 HUB.load(['shell', 'ideas']).then(d => {
@@ -27,6 +28,7 @@ HUB.load(['shell', 'ideas']).then(d => {
 .id .id-prop b{color:var(--fg);letter-spacing:.06em;text-transform:uppercase;font-size:var(--t-xs)}
 .id .id-tabs{margin:18px 0 14px;display:flex;flex-wrap:wrap;gap:12px;align-items:center}
 .id .id-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}
+.id .ch-sub{margin:14px 0 6px;font:500 var(--t-s) var(--f-ui);color:var(--fg)}
 .id .id-empty{padding:26px 22px;margin-top:var(--gap)}
 .id .id-empty h3{margin:0 0 8px}
 .id .id-empty ol{margin:10px 0 0;padding-left:20px;max-width:70ch}
@@ -82,15 +84,15 @@ HUB.load(['shell', 'ideas']).then(d => {
   const SRC = '<span class="meta">Read and proposed by an agent; a proposal, not a finding.</span>';
   const quoteBlock = it => it && it.quote ? `<blockquote class="quote">“${esc(it.quote)}”</blockquote><div class="meta">${it.anchor ? 'at ' + esc(it.anchor) : 'No anchor recorded'}</div>` : '<div class="meta">No quote recorded.</div>';
 
-  const TABS = [['graph', 'Graph'], ['path', 'Lineage path'], ['needs', 'Needs your decision']];
-  const st = { tab: 'graph', sel: null, path: null, rej: false, cit: false };
+  const TABS = [['story', 'The story'], ['graph', 'Graph'], ['path', 'Lineage path'], ['needs', 'Needs your decision']];
+  const st = { tab: 'story', sel: null, path: null, rej: false, cit: false };
   const readHash = () => {
     const p = H.hash.get();
-    st.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : 'graph';
+    st.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : [...p.keys()].length ? 'graph' : 'story';
     st.sel = p.get('sel') || null; st.path = p.get('path') || null;
     st.rej = p.get('rej') === '1'; st.cit = p.get('cit') === '1';
   };
-  const writeHash = () => H.hash.set({ tab: st.tab === 'graph' ? null : st.tab, sel: st.sel, path: st.path, rej: st.rej ? '1' : null, cit: st.cit ? '1' : null });
+  const writeHash = () => H.hash.set({ tab: st.tab === 'story' ? null : st.tab, sel: st.sel, path: st.path, rej: st.rej ? '1' : null, cit: st.cit ? '1' : null });
 
   /* ---------- decisions ---------- */
   const ROUTE = { 'relation:confirm': '/ui/act/ideas-relation-confirm', 'relation:reject': '/ui/act/ideas-relation-reject', 'idea:confirm': '/ui/act/ideas-idea-confirm', 'idea:reject': '/ui/act/ideas-idea-reject' };
@@ -277,6 +279,99 @@ HUB.load(['shell', 'ideas']).then(d => {
     return rows || `<div class="card id-empty"><h3 class="h3">Nothing waits for you</h3><p class="meta">${I.empty ? 'Proposals appear here once the lineage skill has recorded some.' : 'Every proposed relation and idea has a decision.'}</p></div>`;
   }
 
+
+  /* ---------- The story: chapters over the payload; a chapter without data is left out ---------- */
+  /* Missing from the payload (not added here): a theme or topic per idea (only its name and members), a date on each
+     relation and item (years come from the works), and the proposer of each item. Lists are capped by the payload;
+     figures taken from the counts are exact, those taken from the listed nodes and edges say "listed". */
+  let storyView = null, storyDraw = {};
+  function storyChapters() {
+    const CH = window.HUB_CH, num = CH.num, xofy = CH.xofy;
+    /* whole-number axis ticks for small counts (the kit's default would print 0.5 steps as repeated integers) */
+    const bars = (rows, o) => { const m = o.max != null ? o.max : Math.max(0, ...rows.map(r => Math.max(r.value || 0, r.of || 0))); return CH.hbars(rows, { ...o, ticks: Math.max(1, Math.min(5, Math.floor(m))) }); };
+    const chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
+    const plural = (n, a, b) => num(n) + ' ' + (n === 1 ? a : b);
+    const yearOf = n => { const y = String(n && n.year != null ? n.year : '').slice(0, 4); return /^\d{4}$/.test(y) ? y : ''; };
+    const topN = (m, n) => [...m.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, n);
+    const nm = id => CH.shortTitle(label(id), 56);
+    const ideasN = (IDEAS.confirmed || 0) + (IDEAS.proposed || 0);
+    const relTotal = Object.values(REL).reduce((a, b) => a + (typeof b === 'number' ? b : 0), 0);
+    const real = EDGES.filter(e => e.kind !== 'cites');
+    const ideaNodes = NODES.filter(n => n.kind === 'idea');
+    const itemKinds = Object.entries(C.items_by_kind || {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+
+    /* 1. what was read */
+    if ((C.items || 0) > 0 || (C.works_read || 0) > 0) {
+      add({ id: 'read', kicker: 'What was read', title: 'Contributions of the papers',
+        lead: `${xofy(C.works_read || 0, C.population || 0, 'included papers were read for their contributions')}; ${plural(C.items || 0, 'item was', 'items were')} recorded.`,
+        count: plural(C.items || 0, 'item', 'items'), info: H.info(esc(M.overview || ''), 'About the contributions'),
+        body: (itemKinds.length ? bars(itemKinds.map(([k, n]) => ({ label: ITEM[k] || k, value: n, of: C.items, tone: k === 'limitation' ? 'exc' : k === 'not-stated' ? 'mut' : 'acc' })), { label: 'Contribution items by kind', max: C.items, unit: 'items' }) : '')
+          + '<p class="ch-cap">Read and proposed by agents: a proposal, not a finding, until you confirm it.</p>' });
+    }
+
+    /* 2. relations */
+    if (relTotal > 0) {
+      const stRows = Object.keys(STATUS).filter(k => REL[k] > 0 && k !== 'derived').map(k => ({ label: STATUS[k], value: REL[k], of: relTotal, tone: k === 'rejected' ? 'exc' : k === 'inferred' || k === 'stale' ? 'mut' : 'inc' }));
+      const kinds = new Map(); real.forEach(e => kinds.set(e.kind, (kinds.get(e.kind) || 0) + 1));
+      const kRows = topN(kinds, 6).map(([k, n]) => ({ label: KIND[k] || k, value: n, of: real.length, tone: 'acc' }));
+      const backed = (REL.stated || 0) + (REL.confirmed || 0);
+      add({ id: 'relations', kicker: 'Relations', title: 'Which paper builds on which',
+        lead: `${plural(relTotal, 'relation links', 'relations link')} papers: ${xofy(backed, relTotal, 'are stated in a paper or confirmed by you')}, ${num(REL.inferred || 0)} wait${(REL.inferred || 0) === 1 ? 's' : ''} for your decision.`,
+        count: plural(relTotal, 'relation', 'relations'), info: H.info(esc(M.status || ''), 'About the relation status'),
+        body: bars(stRows, { label: 'Relations by status', max: relTotal, unit: 'relations' })
+          + (kRows.length ? '<p class="ch-sub">By kind, among the listed relations</p>' + bars(kRows, { label: 'Relations by kind', max: real.length, unit: 'relations' }) : '')
+          + (OMIT.edges ? `<p class="ch-cap">${plural(OMIT.edges, 'relation is', 'relations are')} not listed on this page, so the kinds are counted over the listed ones.</p>` : '') });
+    }
+
+    /* 3. ideas */
+    if (ideasN > 0 || (IDEAS.rejected || 0) > 0) {
+      const live = ideaNodes.filter(n => n.state !== 'rejected').sort((a, b) => (b.members || []).length - (a.members || []).length || (a.id < b.id ? -1 : 1)).slice(0, 10);
+      const rows = [['confirmed', 'Confirmed', 'inc'], ['proposed', 'Proposed', 'mut'], ['rejected', 'Rejected', 'exc']].filter(([k]) => IDEAS[k] > 0).map(([k, l, t]) => ({ label: l, value: IDEAS[k], of: ideasN + (IDEAS.rejected || 0), tone: t }));
+      add({ id: 'ideas', kicker: 'Ideas', title: 'The ideas between the papers',
+        lead: `${plural(ideasN, 'idea is', 'ideas are')} on record: ${num(IDEAS.confirmed || 0)} confirmed and ${num(IDEAS.proposed || 0)} still proposed${IDEAS.rejected ? `; ${num(IDEAS.rejected)} rejected` : ''}.`,
+        count: plural(ideasN, 'idea', 'ideas'), info: H.info(esc(M.graph || ''), 'About the ideas'),
+        body: bars(rows, { label: 'Ideas by state', max: ideasN + (IDEAS.rejected || 0), unit: 'ideas' })
+          + (live.length ? '<p class="ch-sub">Ideas that unite the most papers</p>' + bars(live.map(n => ({ label: CH.shortTitle(n.label, 56), value: (n.members || []).length, tone: n.state === 'confirmed' ? 'inc' : 'mut', tip: n.label + ': ' + (n.members || []).length + ' papers (' + n.state + ')' })), { label: 'Ideas by number of member papers', unit: 'papers' }) : '') });
+    }
+
+    /* 4. where they come from */
+    const orig = new Map(); ideaNodes.forEach(n => { if (n.origin) orig.set(n.origin, (orig.get(n.origin) || 0) + 1); });
+    const touch = new Map(); real.forEach(e => [e.source, e.target].forEach(id => { if (BYID.has(id) && BYID.get(id).kind === 'paper') touch.set(id, (touch.get(id) || 0) + 1); }));
+    if (orig.size || touch.size) {
+      add({ id: 'sources', kicker: 'Sources', title: 'The papers they come from',
+        lead: orig.size ? `${plural(orig.size, 'paper gave', 'papers gave')} rise to the listed ideas; “${nm(topN(orig, 1)[0][0])}” most often (${num(topN(orig, 1)[0][1])}).` : `${plural(touch.size, 'paper takes', 'papers take')} part in the listed relations; “${nm(topN(touch, 1)[0][0])}” most often (${num(topN(touch, 1)[0][1])}).`,
+        count: `top ${num(Math.min(8, Math.max(orig.size, touch.size)))}`, info: H.info(esc(M.graph || ''), 'About the sources'),
+        body: (orig.size ? '<p class="ch-sub">Papers where ideas began</p>' + bars(topN(orig, 8).map(([id, n]) => ({ label: nm(id), value: n, tone: 'acc', tip: label(id) + ': origin of ' + n + ' ideas' })), { label: 'Ideas by origin paper', unit: 'ideas' }) : '')
+          + (touch.size ? '<p class="ch-sub">Papers in the most relations</p>' + bars(topN(touch, 8).map(([id, n]) => ({ label: nm(id), value: n, tone: 'inc', tip: label(id) + ': in ' + n + ' relations' })), { label: 'Relations by paper', unit: 'relations' }) : '') });
+    }
+
+    /* 5. over time */
+    const iy = new Map(); ideaNodes.forEach(n => { const y = yearOf(n); if (y) { const o = iy.get(y) || { confirmed: 0, proposed: 0 }; o[n.state === 'confirmed' ? 'confirmed' : 'proposed']++; iy.set(y, o); } });
+    const ry = new Map(); real.forEach(e => { const y = yearOf(BYID.get(e.source)); if (y) ry.set(y, (ry.get(y) || 0) + 1); });
+    if (iy.size || ry.size) {
+      const iys = [...iy.keys()].sort(), rys = [...ry.keys()].sort();
+      if (iys.length) storyDraw.iyear = w => CH.columns({ cats: iys.map(y => ({ label: y })), series: [{ key: 'c', label: 'Confirmed', tone: 'inc', values: iys.map(y => iy.get(y).confirmed) }, { key: 'p', label: 'Proposed', tone: 'mut', values: iys.map(y => iy.get(y).proposed) }], width: w, label: 'Ideas by year of their origin paper', unit: 'ideas' });
+      if (rys.length) storyDraw.ryear = w => CH.columns({ cats: rys.map(y => ({ label: y })), series: [{ key: 'r', label: 'Relations', tone: 'acc', values: rys.map(y => ry.get(y)) }], width: w, label: 'Relations by year of the paper that builds', unit: 'relations' });
+      const all = [...iys, ...rys].sort();
+      add({ id: 'time', kicker: 'Over time', title: 'When the lineage happened',
+        lead: `The listed ideas and relations span ${all[0]} to ${all[all.length - 1]}, by the year of the paper they start from.`,
+        count: plural(new Set(all).size, 'year', 'years'), info: H.info(esc(M.graph || ''), 'About the timeline'),
+        body: (iys.length ? '<p class="ch-sub">Ideas by origin year</p>' + CH.slot('iyear', 'Ideas by year of their origin paper') + CH.legend([{ label: 'Confirmed', tone: 'inc' }, { label: 'Proposed', tone: 'mut' }]) : '')
+          + (rys.length ? '<p class="ch-sub">Relations by the year of the building paper</p>' + CH.slot('ryear', 'Relations by year') : '') });
+    }
+    return chs;
+  }
+  function mountStory() {
+    const root = main.querySelector('#id-story');
+    if (!root) return;
+    const CH = window.HUB_CH;
+    storyDraw = {};
+    const chs = storyChapters();
+    if (!chs.length) { root.innerHTML = '<p class="meta">No contribution item, relation or idea is recorded yet, so there is no story to tell. ' + (I.missing || []).map(m => esc(m.step)).join(' ') + '</p>'; return; }
+    root.innerHTML = `<p class="meta">${CH.num(chs.length)} chapter${chs.length === 1 ? '' : 's'}. Whole-pass figures: this page has no scope bar. Everything here is read and proposed by agents.</p>` + CH.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CH.chapter).join('');
+    storyView = CH.mount(root, { tip: H.tip, draw: storyDraw });
+  }
+
   /* ---------- empty state ---------- */
   function emptyBlock() {
     const steps = (I.missing || []).map(s => `<li><b>${esc(s.what)}</b> ${esc(s.step)}</li>`).join('');
@@ -296,7 +391,8 @@ HUB.load(['shell', 'ideas']).then(d => {
     const kpis = `<div class="id-kpis">${kpi(C.works_read || 0, 'papers read', panel('How many included papers have a final contribution item.', '', M.overview))}${kpi(C.items || 0, 'items')}${kpi((IDEAS.confirmed || 0) + (IDEAS.proposed || 0), 'ideas')}
       ${kpi(rel.confirmed || 0, 'relations confirmed')}${kpi(rel.stated || 0, 'stated in papers', panel('A relation the paper’s own reference list backs.', '', M.status))}${kpi(rel.inferred || 0, 'proposed')}${kpi(rel.stale || 0, 'need re-checking')}${kpi(rel.rejected || 0, 'rejected')}</div>`;
     const tabs = '<div class="seg" role="group" aria-label="Ideas views">' + TABS.map(([k, l]) => `<button type="button" data-tab="${k}" aria-pressed="${st.tab === k}">${esc(l)}${k === 'needs' ? ` (${fmt(nProp)})` : ''}</button>`).join('') + '</div>';
-    const body = st.tab === 'graph' ? (NODES.length ? graphTab() : '') : st.tab === 'path' ? pathTab() : needsTab();
+    if (storyView) { storyView.destroy(); storyView = null; }
+    const body = st.tab === 'story' ? '<div id="id-story"></div>' : st.tab === 'graph' ? (NODES.length ? graphTab() : '') : st.tab === 'path' ? pathTab() : needsTab();
     main.innerHTML = H.header({ kicker: 'Lineage', title: 'Ideas', sub: 'Which paper builds on which, and the ideas between them.', level: 1,
       infoHtml: panel('The lineage of ideas across the papers read for their contributions.', 'Columns are years. A solid line is stated or confirmed; a dashed line is a proposal waiting for you.', M.graph) }) +
       `<p class="lead">${esc(lead)}</p>` + kpis +
@@ -305,6 +401,7 @@ HUB.load(['shell', 'ideas']).then(d => {
       `<div class="id-tabs">${tabs}</div>` + body;
     wire();
     paintSel();
+    if (st.tab === 'story') mountStory();
   }
   function wire() {
     const on = (sel, fn) => main.querySelectorAll(sel).forEach(el => { el.onclick = e => { e.preventDefault(); fn(el); }; });

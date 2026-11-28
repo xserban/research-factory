@@ -349,7 +349,7 @@ function drawWaffle() {
 function selectNode(id) { S.node = id; S.cell = null; S.more = 100; saveHash(); drawBySource(); drawPanel(); markSel(); $('#panel').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth', block: 'nearest' }); }
 function markSel() { document.querySelectorAll('#sk .nd').forEach(n => n.classList.toggle('sel', n.dataset.n === S.node)); document.querySelectorAll('#wf .g').forEach(b => b.setAttribute('aria-pressed', b.dataset.n === S.node)); }
 const FACETS = [['outcome', 'Outcome', r => outcomeOf(r), v => v, null], ['layer', 'Layer', r => (H.byId.get(r.id) || {}).layer, H.layerLabel, v => H.LAYERS.find(l => l[0] === v)?.[2]],
-  ['human', 'Human role', r => { const w = H.byId.get(r.id); return w ? (H.val(w, 'human') || 'null') : null; }, v => H.humanLabel(v === 'null' ? null : v), v => (H.HUMAN.find(h => h[0] === v) || [, , '--h-null'])[2]],
+  ['human', (H.FIELDS.find(f => f[0] === 'human') || [, 'Field'])[1], r => { const w = H.byId.get(r.id); return w ? (H.val(w, 'human') || 'null') : null; }, v => H.humanLabel(v === 'null' ? null : v), v => (H.HUMAN.find(h => h[0] === v) || [, , '--h-null'])[2]],
   ['year', 'Year', r => String(r.year), v => v, null],
   ['source', 'Source group', r => r.source, v => v, null], ['step', 'Step reached', r => r.step, v => v, null]];
 function cellModel(c) {

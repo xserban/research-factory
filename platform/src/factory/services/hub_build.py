@@ -293,6 +293,7 @@ def build_shell(ctx: HubContext, *, with_abstracts: bool = True) -> dict[str, An
         [index[a], index[b]] for a, b in ctx.graph.edges if a in index and b in index and a != b
     )
     sets = d.sets
+    shell_facets = facet_shell(ctx.project)
     return {
         "slug": ctx.project.paths.slug,
         "generated": ctx.project.clock.now().isoformat(timespec="seconds"),
@@ -315,9 +316,16 @@ def build_shell(ctx: HubContext, *, with_abstracts: bool = True) -> dict[str, An
         "cites": cites,
         "dna_dims": list(EXPLORE_DIMS),
         "abstract_chars": SHELL_ABSTRACT_CHARS,
-        "glossary": {k: list(v) for k, v in sorted(hub_ui.GLOSSARY.items())},
         "labels": dict(sorted(facet_labels(ctx.project).items())),
-        **facet_shell(ctx.project),
+        **shell_facets,
+        "glossary": {
+            k: list(v)
+            for k, v in sorted(
+                hub_ui.project_glossary(
+                    shell_facets["facets"], sorted({w["layer"] for w in works})
+                ).items()
+            )
+        },
     }
 
 
@@ -332,19 +340,16 @@ def facet_labels(project: Project) -> dict[str, str]:
 
 def facet_shell(project: Project) -> dict[str, Any]:
     """`facets` (the project's facets for every page) and `fields`, the label of each DNA slot the
-    drawer shows; `fields` is sent only where the labels are the project's own (a researcher's
-    setting, or a project whose facets stand in for the pilot's four DNA fields)."""
+    drawer shows, from the project's own facets (none where it has none)."""
     facets = hub_facets.facets_payload(project)
     profile = site_corpus.load_profile(project)
-    own = hub_facets.facet_setting(project) is not None
     fields: list[list[str]] = []
     for slot in EXPLORE_DIMS:
         dim = profile.dim(slot)
-        if dim is not None and (own or dim[0] != slot):
+        if dim is not None:
             fields.append([slot, dim[1]])
-    out: dict[str, Any] = {"facets": facets}
-    if fields:
-        out["fields"] = fields
+    # Always sent: an empty list means the project has no such fields (the drawer shows none).
+    out: dict[str, Any] = {"facets": facets, "fields": fields}
     return out
 
 
@@ -430,7 +435,37 @@ def adoption_records(ctx: HubContext) -> list[hub_lenses.AdoptionRecord]:
     return out
 
 
+def lens_slots(project: Project) -> dict[str, dict[str, str]]:
+    """The name, description and source of each of the four lens slots, from the miner field that
+    feeds it in this project (its facet or profile dimension), never from the code.
+
+    A slot with no dimension, or whose miner is not listed in the protocol, is fed by nothing: its
+    label is the slot key and its `source` is empty, which the page reports instead of a name."""
+    profile = site_corpus.load_profile(project)
+    listed = site_corpus._listed_schemas(project)
+    out: dict[str, dict[str, str]] = {}
+    for slot in LENS_DIMS:
+        dim = profile.dim(slot)
+        miner = profile.miner_of(dim[2]) if dim is not None else ""
+        if dim is None or not miner or miner not in listed:
+            out[slot] = {"label": slot, "description": "", "source": ""}
+            continue
+        facet = profile.extra.get(dim[0])
+        out[slot] = {
+            "label": dim[1] or slot,
+            "description": facet.description if facet is not None else "",
+            "source": f"{miner}.{dim[3]}",
+        }
+    return out
+
+
 def build_lenses(ctx: HubContext) -> dict[str, Any]:
+    payload = _build_lenses(ctx)
+    payload["slots"] = lens_slots(ctx.project)
+    return payload
+
+
+def _build_lenses(ctx: HubContext) -> dict[str, Any]:
     return hub_lenses.lenses_payload(
         lens_works(ctx),
         matrix_dims=("technique", "architecture"),
