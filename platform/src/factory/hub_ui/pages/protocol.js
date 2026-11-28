@@ -253,9 +253,9 @@ HUB.load(['shell', 'protocol']).then(d => {
 
 
   /* ---------- The story: chapters from the payload (HUB_CH kit); a chapter without data is left out ---------- */
-  /* Missing from the payload (not added here): a date on every version and amendment (the amendment id carries one
-     and is read from it), who proposed an amendment, how many works each inclusion criterion kept, and the number
-     of works screened per criterion at each stage. */
+  /* Version dates and who recorded each version come from the payload (`recorded_at`, `recorded_by`); the amendment id's
+     date is the fallback for an older payload. Still missing: how many works each inclusion criterion kept, and the
+     number of works screened per criterion at each stage. */
   const CROCK = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
   const idDate = id => {
     const m = /^[a-z]{2,4}_([0-9A-HJKMNP-TV-Z]{26})$/.exec(String(id || ''));
@@ -290,7 +290,8 @@ HUB.load(['shell', 'protocol']).then(d => {
       ams.forEach(v => (v.changed || []).forEach(k => { bySec[k] = (bySec[k] || 0) + 1; }));
       const secRows = Object.entries(bySec).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k, n]) => ({ label: label(k), value: n, of: ams.length, tone: 'acc' }));
       const items = VERS.map(v => {
-        const when = v.kind === 'initial' ? 'registered' : (idDate(v.amendment_id) || 'amendment');
+        const day = v.recorded_at ? String(v.recorded_at).slice(0, 10) : (v.kind === 'initial' ? '' : idDate(v.amendment_id));
+        const when = (v.kind === 'initial' ? 'registered' + (day ? ' ' + day : '') : (day || 'amendment')) + (v.recorded_by ? ' by ' + v.recorded_by : '');
         const cls = v.kind === 'initial' || v.semantic ? '' : ' class="wording"';
         const chg = (v.changed || []).length ? '<div class="meta">Changed: ' + v.changed.map(k => esc(label(k))).join(', ') + '</div>' : '';
         return '<li' + cls + '><div class="h"><b>' + esc(v.protocol_id) + '</b><span class="meta">' + esc(when) + '</span>' +

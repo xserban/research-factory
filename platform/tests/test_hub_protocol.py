@@ -98,3 +98,31 @@ def test_decision_chains_follow_supersedes_links() -> None:
     ]
     assert hub_protocol.decision_chains(rows) == [["a", "b", "c"]]
     assert hub_protocol.fingerprint({"b": 1, "a": 2}) == hub_protocol.fingerprint({"a": 2, "b": 1})
+
+
+def test_every_version_has_the_event_date_and_who_recorded_it(
+    world: Project,  # noqa: F811
+    agent: Actor,
+) -> None:
+    from sqlalchemy import text
+
+    current = current_protocol(world)
+    assert current is not None
+    prose = current.spec.model_copy(update={"rationale": "Dated amendment."})
+    amend_protocol(world, agent, prose, reason="prose", semantic=False, effects={})
+    versions = _payload(world)["versions"]
+    with world.index.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT type, ts, actor_kind, COALESCE(user, actor_id) FROM events "
+                "WHERE type IN ('protocol.recorded', 'protocol.amended') ORDER BY id"
+            )
+        ).all()
+    assert len(versions) == len(rows) >= 2
+    for v, (kind, ts, actor_kind, who) in zip(versions, rows, strict=True):
+        assert kind == ("protocol.recorded" if v["kind"] == "initial" else "protocol.amended")
+        assert (v["recorded_at"], v["recorded_by_kind"], v["recorded_by"]) == (
+            str(ts),
+            str(actor_kind),
+            str(who),
+        )
