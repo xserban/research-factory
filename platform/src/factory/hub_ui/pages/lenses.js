@@ -733,16 +733,176 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
       ${shown.map(w => `<tr tabindex="0" data-open="${esc(w.id)}"><td><span class="ttl">${esc(w.title)}</span><div class="meta2">${esc(lab('human', hv(w)))} · ${esc(monthName(w))}</div></td><td class="lay"><span class="dot" style="background:${H.layerColor(w.layer)}"></span> ${esc(H.layerLabel(w.layer))}</td><td class="c-h"><span class="dot" style="background:${H.humanColor(hv(w))}"></span> ${esc(lab('human', hv(w)))}</td><td class="c-m num">${esc(monthName(w))}</td><td class="r">${w.cited_here}</td>${extra ? `<td>${extra(w)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
       ${n > shown.length ? `<p><button class="btn" id="showAll">Show all ${fmt(n)} papers</button></p>` : ''}` : `<p class="empty">No paper ${scopeOn() ? 'in this scope ' : ''}matches this selection.${scopeOn() ? '' : ' This combination is a gap in the corpus.'}</p>`}`;
   }
+  /* ================= the story: one chapter per lens that has data (HUB_CH kit) =================
+     The default tab. Each chapter's lead is the lead the lens itself computes (build[id], default controls); the plot
+     is read from the same payload block. Scope: influence follows it (as the lens does); every other block is a server
+     count over the whole corpus and carries the label while a scope is set. Fields and values come from the payload,
+     so a project with other taxonomies, or with empty blocks, gets the chapters it has data for and no others. */
+  const CHK = window.HUB_CH;
+  let storyView = null;
+  const isStory = p => !p.get('lens') && !p.has('view') && p.get('tab') !== 'lenses';
+  const dimName = d => FLD[d] || H.pretty(d);
+  const tabBar = story => `<div class="seg lz-tabs" role="group" aria-label="Lenses views" id="lzTabs" style="margin:6px 0 14px">${[['story', 'The story'], ['lenses', 'All lenses']].map(([k, t]) => `<button type="button" data-lt="${k}" aria-pressed="${(k === 'story') === story}">${t}</button>`).join('')}</div>`;
+  const PALETTE = ['acc', 'inc', 'seq-3', 'h-feedback', 'exc', 'h-collab', 'h-review'];
+  const f2 = v => (+v).toFixed(2);
+  /* Bars from zero for values that are not whole numbers (the kit's hbars prints integers): same markup and classes. */
+  function vbars(rows, label) {
+    const sc = CHK.niceScale(Math.max(0, ...rows.map(r => r.value)), 4);
+    const grid = sc.ticks.map(v => `<i style="left:${CHK.clampPct(v, sc.max)}%"></i>`).join('');
+    const axis = sc.ticks.map(v => `<span style="left:${CHK.clampPct(v, sc.max)}%">${esc(String(v))}</span>`).join('');
+    const body = rows.map((r, i) => `<div class="ch-hb-row" style="--i:${i};--r:${i + 1}"><div class="ch-hb-lab">${esc(r.label)}</div><div class="ch-hb-track"><span class="ch-mark ch-grow ch-hb-bar" style="width:${CHK.clampPct(r.value, sc.max)}%;--c:${CHK.tone(r.tone || 'acc')}" tabindex="0" role="img" aria-label="${esc(r.label + ': ' + f2(r.value))}" data-tip="${esc(r.tip || r.label + ': ' + f2(r.value))}"></span></div><div class="ch-hb-val"><b>${esc(f2(r.value))}</b>${r.note ? `<span class="ch-hb-note">${esc(r.note)}</span>` : ''}</div></div>`).join('');
+    return `<figure class="ch-plot ch-hbars" data-reveal role="group" aria-label="${esc(label)}"><div class="ch-hb-body"><div class="ch-hb-grid" style="grid-row:1 / span ${Math.max(1, rows.length)}" aria-hidden="true">${grid}</div>${body}<div class="ch-hb-axis" style="grid-row:${rows.length + 1}" aria-hidden="true">${axis}</div></div></figure>`;
+  }
+  /* the lens's own computed lead as plain text (its markup stripped); `fallback` when it has none or cannot be built */
+  function leadOf(id, fallback) {
+    try {
+      const L = build[id](new URLSearchParams());
+      if (!L || !L.lead) return fallback;
+      const d = document.createElement('div'); d.innerHTML = L.lead;
+      return (d.textContent || '').replace(/\s+/g, ' ').trim() || fallback;
+    } catch (e) { return fallback; }
+  }
+  const whole = () => scopeOn() ? `<p class="ch-cap">${SCOPE.label('corpus')} This lens counts every paper of the corpus, not only the papers in scope.</p>` : '';
+  const infoFor = (k, label) => (LZ.methods && LZ.methods[k]) ? { info: H.info('<b>How it is computed</b> ' + esc(LZ.methods[k]), label) } : {};
+  const lensLink = id => ({ href: '#' + SCOPE.merge('lens=' + id, SCOPE.current()), text: 'Open the full lens' });
+
+  function storyChapters() {
+    const num = CHK.num, chs = [], draw = {};
+    const add = (id, fn) => { try { const c = fn(); if (c) { c.id = id; c.n = chs.length + 1; c.link = c.link || lensLink(c.lens || id); chs.push(c); } } catch (e) { /* a block shaped for another project: no chapter */ } };
+
+    add('matrix', () => {
+      const M = LZ.matrix; if (!M || !M.n || !(M.rows || []).length || !(M.cols || []).length) return null;
+      const cells = [];
+      M.rows.forEach((r, i) => M.cols.forEach((c, j) => { const n = M.observed[i][j]; if (n > 0 && r !== NC && c !== NC) cells.push({ r, c, n }); }));
+      if (!cells.length) return null;
+      cells.sort((a, b) => b.n - a.n || (a.r + a.c).localeCompare(b.r + b.c));
+      const top = cells.slice(0, 10), coded = M.n - (M.row_not_coded || 0) - (M.col_not_coded || 0);
+      return { kicker: 'Design space', title: `${dimName(M.row_dim)} by ${dimName(M.col_dim).toLowerCase()}`, lens: 'matrix',
+        lead: leadOf('matrix', `${num(cells.length)} combinations of ${dimName(M.row_dim).toLowerCase()} and ${dimName(M.col_dim).toLowerCase()} hold at least one paper.`),
+        count: `top ${num(top.length)} of ${num(cells.length)}`, ...infoFor('design_matrix', 'About the design space'),
+        body: CHK.hbars(top.map(c => ({ label: lab(M.row_dim, c.r) + ' · ' + lab(M.col_dim, c.c), value: c.n, of: M.n, tone: 'acc' })), { label: 'Papers per combination', max: M.n, unit: 'papers' })
+          + `<p class="ch-cap">${CHK.xofy(coded, M.n, 'papers')} are coded on both fields; combinations with a field not coded are left out of the bars.</p>` + whole() };
+    });
+
+    add('assoc', () => {
+      const A = (LZ.association || []).filter(x => x.v != null).sort((a, b) => b.v - a.v || (a.a + a.b).localeCompare(b.a + b.b));
+      if (!A.length) return null;
+      const top = A.slice(0, 10);
+      return { kicker: 'What goes together', title: 'Which fields move together', lens: 'assoc',
+        lead: leadOf('assoc', `${num(A.length)} pairs of coded fields; the strongest is ${dimName(A[0].a)} with ${dimName(A[0].b).toLowerCase()} (V ${f2(A[0].v)}).`),
+        count: `${num(A.length)} pair${A.length === 1 ? '' : 's'}`, ...infoFor('association', 'About association'),
+        body: vbars(top.map(x => ({ label: dimName(x.a) + ' × ' + dimName(x.b).toLowerCase(), value: x.v, note: `${num(x.n)} papers`, tip: `${dimName(x.a)} × ${dimName(x.b)}: V ${f2(x.v)}, ${num(x.n)} papers` })), 'Strength of association (Cramér’s V) per pair of fields')
+          + '<p class="ch-cap">V runs from 0 (unrelated) to 1 (one field fixes the other).</p>' + whole() };
+    });
+
+    add('chains', () => {
+      const C = LZ.chains; if (!C || !C.n || !(C.dims || []).length) return null;
+      const parts = C.dims.map((d, i) => {
+        const col = (C.columns[i] || []).filter(([name]) => name !== REST && name !== NC).slice(0, 5);
+        return col.length ? `<div><p class="ch-sub">${esc(dimName(d))}</p>${CHK.hbars(col.map(([name, n]) => ({ label: lab(d, name), value: n, of: C.n, tone: 'acc' })), { label: `Papers by ${dimName(d).toLowerCase()}`, max: C.n, unit: 'papers' })}</div>` : '';
+      }).filter(Boolean);
+      if (!parts.length) return null;
+      return { kicker: 'How systems are built', title: 'The steps of a typical design', lens: 'chains',
+        lead: leadOf('chains', `${num(C.n)} papers, followed through ${num(C.dims.length)} fields: ${C.dims.map(d => dimName(d).toLowerCase()).join(', ')}.`),
+        count: `${num(C.dims.length)} fields`, ...infoFor('chains', 'About the design chains'),
+        body: parts.join('') + `<p class="ch-cap">The five most common values of each field (not the pooled “rest” and not the papers without a value).</p>` + whole() };
+    });
+
+    add('time', () => {
+      const TR = LZ.trends && LZ.trends.year; if (!TR || !(TR.periods || []).length) return null;
+      const tot = {}; for (const per of TR.periods) for (const [v, n] of Object.entries(TR.counts[per] || {})) tot[v] = (tot[v] || 0) + n;
+      const vals = Object.keys(tot).filter(v => v !== NC).sort((a, b) => tot[b] - tot[a] || a.localeCompare(b));
+      if (!vals.length) return null;
+      const top = vals.slice(0, PALETTE.length - 1), topSet = new Set(top);
+      const series = top.map((v, i) => ({ key: v, label: lab(TR.dim, v), tone: PALETTE[i], values: TR.periods.map(per => (TR.counts[per] || {})[v] || 0) }));
+      const rest = TR.periods.map(per => Object.entries(TR.counts[per] || {}).filter(([v]) => !topSet.has(v)).reduce((a, [, n]) => a + n, 0));
+      if (rest.some(n => n > 0)) series.push({ key: '~', label: vals.length > top.length ? 'Other values and not coded' : 'Not coded', tone: 'dim', values: rest });
+      draw.trends = w => CHK.columns({ width: w, label: 'Papers per year by ' + dimName(TR.dim).toLowerCase(), unit: 'papers', cats: TR.periods.map(p => ({ label: p })), series });
+      const n = TR.periods.reduce((a, per) => a + (TR.totals[per] || 0), 0);
+      return { kicker: 'Trends', title: `${dimName(TR.dim)} over time`, lens: 'time',
+        lead: leadOf('time', `${num(n)} dated papers over ${num(TR.periods.length)} year${TR.periods.length === 1 ? '' : 's'}.`),
+        count: `${num(TR.periods.length)} years`, ...infoFor('trends', 'About trends'),
+        body: CHK.slot('trends', 'Papers per year by ' + dimName(TR.dim).toLowerCase()) + CHK.legend(series.map(s => ({ label: s.label, tone: s.tone, n: s.values.reduce((a, b) => a + b, 0) })))
+          + `<p class="ch-cap">${TR.undated ? `${num(TR.undated)} papers have no date and are left out. ` : ''}Each column is one publication year; segments are the values of ${esc(dimName(TR.dim).toLowerCase())}.</p>` + whole() };
+    });
+
+    add('adopt', () => {
+      const A = LZ.adoption; if (!A || !(A.cells || []).length) return null;
+      const tot = {}, stage = {}; for (const c of A.cells) { tot[c.technique] = (tot[c.technique] || 0) + c.works; stage[c.technique] = stage[c.technique] || c.stage; }
+      const ts = Object.keys(tot).sort((a, b) => tot[b] - tot[a] || a.localeCompare(b)), tl = t => (A.labels && A.labels[t]) || t, top = ts.slice(0, 10);
+      const per = A.periods || [], firstBy = {}; for (const t of ts) { const f = (A.first_seen || {})[t]; if (f) firstBy[f] = (firstBy[f] || 0) + 1; }
+      draw.adoption = w => CHK.columns({ width: w, label: 'Techniques first seen, by half-year', unit: 'techniques', cats: per.map(p => ({ label: p.replace('H', ' H') })), series: [{ key: 'n', label: 'First seen', tone: 'acc', values: per.map(p => firstBy[p] || 0) }] });
+      return { kicker: 'Technique adoption', title: 'When techniques appear and how widely they are used', lens: 'adopt',
+        lead: leadOf('adopt', `${num(ts.length)} techniques; ${tl(ts[0])} is the most used.`),
+        count: `${num(ts.length)} techniques`, ...infoFor('technique_adoption', 'About technique adoption'),
+        body: CHK.hbars(top.map(t => ({ label: tl(t), value: tot[t], of: A.works_with_records || undefined, tone: 'acc', note: H.pretty(stage[t] || '') })), { label: 'Papers per technique', unit: 'papers', max: A.works_with_records || undefined })
+          + (per.length ? `<p class="ch-sub">Techniques first seen, by half-year</p>${CHK.slot('adoption', 'Techniques first seen, by half-year')}` : '')
+          + `<p class="ch-cap">${esc(A.coverage_note || '')}</p>` + whole() };
+    });
+
+    add('icicle', () => {
+      const R0 = LZ.icicle; if (!R0 || !R0.count || !(R0.children || []).length || !(R0.dims || []).length) return null;
+      const d0 = R0.dims[0], kids = R0.children.slice().sort((a, b) => (a.name === NC) - (b.name === NC) || b.count - a.count || a.name.localeCompare(b.name)).slice(0, 10);
+      return { kicker: 'Taxonomy', title: `How the corpus divides by ${dimName(d0).toLowerCase()}`, lens: 'icicle',
+        lead: leadOf('icicle', `${num(R0.count)} papers divide into ${num(R0.children.length)} values of ${dimName(d0).toLowerCase()}.`),
+        count: `${num(R0.children.length)} values`, ...infoFor('icicle', 'About the taxonomy'),
+        body: CHK.hbars(kids.map(k => ({ label: lab(d0, k.name), value: k.count, of: R0.count, tone: k.name === NC ? 'dim' : 'acc' })), { label: `Papers by ${dimName(d0).toLowerCase()}`, max: R0.count, unit: 'papers' })
+          + `<p class="ch-cap">The first of ${num(R0.dims.length)} nested levels (${R0.dims.map(d => esc(dimName(d).toLowerCase())).join(', ')}); the lens zooms into each branch.</p>` + whole() };
+    });
+
+    add('swarm', () => {
+      const I = LZ.influence; if (!I || !(I.items || []).length) return null;
+      const on = scopeOn(), inItems = on ? I.items.filter(i => EBY.has(i.id)) : I.items;
+      if (!inItems.length) return null;
+      const tc = on ? inItems.reduce((a, i) => a + i.cited_here, 0) : I.total_citations;
+      const items = inItems.map(i => ({ ...i, share: on ? (tc ? i.cited_here / tc : 0) : i.share, title: (SHELL.get(i.id) || {}).title || i.id }))
+        .sort((a, b) => b.cited_here - a.cited_here || a.title.localeCompare(b.title));
+      const bands = [['never cited', n => n === 0], ['1', n => n === 1], ['2 to 4', n => n >= 2 && n <= 4], ['5 to 9', n => n >= 5 && n <= 9], ['10 or more', n => n >= 10]];
+      const bc = bands.map(([l, f]) => [l, items.filter(i => f(i.cited_here)).length]);
+      draw.influence = w => CHK.columns({ width: w, label: 'Papers by number of citing papers', unit: 'papers', cats: bc.map(([l]) => ({ label: l })), series: [{ key: 'n', label: 'Papers', tone: 'acc', values: bc.map(([, n]) => n) }] });
+      return { kicker: 'Influence', title: 'Which papers carry the field', lens: 'swarm',
+        lead: leadOf('swarm', `${num(items.length)} papers hold ${num(tc)} citations from within the review.`),
+        count: `${num(items.length)} papers${on ? ' in scope' : ''}`, ...infoFor('influence', 'About influence'),
+        body: CHK.hbars(items.slice(0, 10).map(i => ({ label: CHK.shortTitle(i.title, 56), value: i.cited_here, tone: 'acc', note: `${shareTxt(i.share)} of citations`, tip: `${i.title}: cited by ${num(i.cited_here)} papers (${shareTxt(i.share)} of citations)` })), { label: 'Most cited papers', unit: 'citing papers' })
+          + `<p class="ch-sub">Papers by number of citing papers</p>${CHK.slot('influence', 'Papers by number of citing papers')}`
+          + `<p class="ch-cap">${on ? 'Each paper’s count is its count over the whole review; shares are taken over the papers in scope.' : 'Citations among the papers of this review.'}</p>` };
+    });
+    return { chs, draw };
+  }
+  const HEAD = () => H.header({ level: 1, title: 'Lenses', sub: 'Different cuts through the same papers.', infoHtml: `<b>What it shows</b> The same ${fmt(EW.length)} papers, cut in different ways.<p><span class=k>How to read it.</span> Pick a lens below. Every mark in a chart leads to the papers behind it, listed underneath. Each lens has its own ⓘ with the question it answers and how to read it.</p>` });
+  function storyRender() {
+    const { chs, draw } = storyChapters(), emptyScope = SRES.n === 0 && SRES.N > 0;
+    const others = LENSES.filter(([k]) => !chs.some(c => (c.lens || c.id) === k));
+    main.innerHTML = HEAD() + tabBar(true) + '<div id="lscope"></div>' + (emptyScope ? emptyScopeHTML() : '')
+      + (chs.length ? `<div id="lzStory" aria-live="polite"><p class="meta">${CHK.num(chs.length)} chapter${chs.length === 1 ? '' : 's'}, one per lens that has data. Influence follows the scope bar; the other lenses count the whole corpus.</p>${CHK.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker })))}${chs.map(CHK.chapter).join('')}</div>
+        <p class="meta lz-more">Not drawn here: ${others.map(([k, nm]) => `<a href="#${esc(SCOPE.merge('lens=' + k, SCOPE.current()))}">${esc(nm)}</a>`).join(', ') || 'none'}. They need a chosen paper, a search or a loaded table, or the payload has no data for them.</p>`
+        : `<p class="empty" id="lzNone">No lens has data to draw yet. The lenses read the coded fields of the project’s miners (the technique and design-approach miners) and the references between papers; run those miners and extract the references, and the chapters appear by themselves. The lenses are still open under “All lenses”.</p>`)
+      + `<p class="meta" style="margin-top:22px">About these counts ${H.info(esc(H.SETS_NOTE), 'About these counts')}</p>`;
+    SCOPE.renderLine(document.getElementById('lscope'), SRES, {});
+    const el = document.getElementById('lzStory');
+    if (el) storyView = CHK.mount(el, { tip: H.tip, draw });
+    bindTabs();
+  }
+  function bindTabs() {
+    main.querySelectorAll('#lzTabs [data-lt]').forEach(b => b.onclick = () => {
+      const o = {}; for (const k of H.hash.get().keys()) if (!k.startsWith('scope')) o[k] = null;
+      if (b.dataset.lt === 'lenses') o.lens = 'matrix';
+      H.hash.set(o); render();
+    });
+  }
+
   function render() {
     const sy = scrollY, p = H.hash.get();
+    if (storyView) { storyView.destroy(); storyView = null; }
     applyScope();
+    if (isStory(p)) { storyRender(); scrollTo(0, sy); return; }
     const id = LENSES.some(l => l[0] === p.get('lens')) ? p.get('lens') : 'matrix';
     const scoped = SCOPED_LENSES.includes(id), emptyScope = SRES.n === 0 && SRES.N > 0;
     const L = emptyScope && scoped ? { title: LENSES.find(l => l[0] === id)[1], info: '', lead: '', controls: '', noList: true, draw(host) { host.innerHTML = emptyScopeHTML(); } } : build[id](p);
     let spec = p.get('sel'); if (spec == null) spec = L.defSel || null; if (spec === '-') spec = null;
     if (spec !== lastSel) listAll = false;
     const res = emptyScope ? null : resolve(spec);
-    main.innerHTML = `${H.header({ level: 1, title: 'Lenses', sub: 'Different cuts through the same papers.', infoHtml: `<b>What it shows</b> The same ${fmt(EW.length)} papers, cut in different ways.<p><span class=k>How to read it.</span> Pick a lens below. Every mark in a chart leads to the papers behind it, listed underneath. Each lens has its own ⓘ with the question it answers and how to read it.</p>` })}
+    main.innerHTML = `${HEAD()}${tabBar(false)}
     <nav class="lens-sw" aria-label="Lens">${LENSES.map(([k, nm]) => `<a class="lcard" href="#${SCOPE.merge('lens=' + k, SCOPE.current())}" ${k === id ? 'aria-current="true"' : ''}><div>${GL[k]}</div><div class="nm">${nm}</div></a>`).join('')}</nav>
     <div id="lscope"></div>
     <section class="card lens" aria-label="${esc(L.title)}">
@@ -755,6 +915,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     <section class="card listpanel" id="listpanel" ${L.noList ? 'hidden' : ''} aria-live="polite">${res ? '' : '<div class="hd"><h3 class="h3" style="margin:0">Papers in this selection</h3></div><p class="empty">Nothing selected. Click a mark in the chart to list the papers behind it.</p>'}${res ? listHtml(res, L.extra) : ''}</section>
     <p class="meta" style="margin-top:22px">About these counts ${H.info(esc(H.SETS_NOTE), 'About these counts')}</p>`;
     SCOPE.renderLine(document.getElementById('lscope'), SRES, {});
+    bindTabs();
     const host = document.getElementById('chart');
     L.draw(host, host.clientWidth || 900, res);
     scrollTo(0, sy);
@@ -762,7 +923,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     lastSel = spec; userAct = false;
   }
   main.addEventListener('click', e => {
-    const t = e.target.closest('[data-p],[data-sel],[data-open],[data-qset],[data-centre],[data-go],#clrSel,#showAll'); if (!t) return;
+    const t = e.target.closest('[data-p],[data-sel],[data-open],[data-qset],[data-centre],[data-go],#clrSel,#showAll'); if (!t || t.closest('.ch-nav')) return;
     if (t.id === 'clrSel') { go({ sel: '-' }); return; }
     if (t.id === 'showAll') { listAll = true; render(); return; }
     if (t.dataset.go) { go({ lens: t.dataset.go, rows: t.dataset.rows, cols: t.dataset.cols, sel: null }); return; }
@@ -782,7 +943,6 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
   SCOPE.onChange(() => render());
   document.addEventListener('hub:theme', render);
   let rw = innerWidth, rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (innerWidth !== rw) { rw = innerWidth; render(); } }, 200); });
-  if (!H.hash.get().get('lens')) H.hash.set({ lens: 'matrix' });
   render();
 }).catch(e => {
   document.body.textContent = 'Lenses failed to load: ' + e.message;
