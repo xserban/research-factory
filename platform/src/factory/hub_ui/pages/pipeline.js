@@ -399,8 +399,8 @@ HUB.load(['shell', 'pipeline']).then(d => {
     /* 1. identified and screened */
     if (sSearch || sScreen) {
       const rows = [];
-      if (sSearch) rows.push({ label: 'Found', value: sSearch.n, tone: 'acc', href: stHref(sSearch), note: noun(sSearch) });
-      if (sScreen) rows.push({ label: 'Screened', value: sScreen.n, of: sScreen.of, tone: 'inc', href: stHref(sScreen), note: sScreen.pending ? `${fmt(sScreen.pending)} screening units still open` : '' });
+      if (sSearch) rows.push({ label: sSearch.label || 'Found', value: sSearch.n, tone: 'acc', href: stHref(sSearch), note: noun(sSearch) });
+      if (sScreen) rows.push({ label: sScreen.label || 'Screened', value: sScreen.n, of: sScreen.of, tone: 'inc', href: stHref(sScreen), note: sScreen.pending ? `${fmt(sScreen.pending)} screening units still open` : '' });
       const lead = [sSearch ? `${CHK.num(sSearch.n)} ${noun(sSearch) || 'found'}` : '', sScreen ? `${CHK.xofy(sScreen.n, sScreen.of, noun(sScreen))}` : ''].filter(Boolean).join('; ') + '.';
       add({ id: 'screened', kicker: 'Identified and screened', title: sScreen ? 'From the search to the screen' : 'The search', lead, count: sScreen ? CHK.xofy(sScreen.n, sScreen.of) : CHK.num(sSearch.n),
         info: inf(M.stations, 'About the stations'), link: sScreen ? { href: stHref(sScreen), text: 'Open the stage page →' } : null,
