@@ -272,6 +272,9 @@ TOOL_PERMISSIONS: Mapping[str, Permission] = {
     "review_request": Permission.WORK_RUN,
     # Refused to an agent on a hosted project (`AGENT_PROPOSES_ONLY`).
     "protocol_record": Permission.PROTOCOL_CHANGE,
+    "protocol_from_template": Permission.PROTOCOL_CHANGE,
+    "review_record": Permission.WORK_RUN,
+    "review_reply": Permission.WORK_RUN,
     "protocol_amend": Permission.PROTOCOL_CHANGE,
     "protocol_deviation": Permission.PROTOCOL_CHANGE,
     # A person's act relayed over MCP: these tools write a human actor.
@@ -308,6 +311,7 @@ TOOL_PERMISSIONS: Mapping[str, Permission] = {
     "lead_list": Permission.PROJECT_READ,
     "manuscript_read": Permission.PROJECT_READ,
     "protocol_view": Permission.PROJECT_READ,
+    "review_view": Permission.PROJECT_READ,
     "question_view": Permission.PROJECT_READ,
     "registry_query": Permission.PROJECT_READ,
     "relation_list": Permission.PROJECT_READ,
@@ -395,6 +399,7 @@ TOOL_PERMISSIONS: Mapping[str, Permission] = {
     "cli:queue advance": Permission.WORK_RUN,
     "cli:conductor start": Permission.WORK_RUN,
     "cli:conductor advance": Permission.WORK_RUN,
+    "cli:conductor release-review": Permission.HUMAN_CONFIRM,
     "cli:queue resume": Permission.WORK_RUN,
     "cli:resume": Permission.WORK_RUN,
     "cli:activity": Permission.PROJECT_READ,

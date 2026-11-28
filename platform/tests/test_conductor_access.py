@@ -21,7 +21,7 @@ def _commands() -> list[str]:
 
 
 def test_every_conductor_command_declares_a_permission() -> None:
-    assert sorted(_commands()) == ["advance", "start", "status"]
+    assert sorted(_commands()) == ["advance", "release-review", "start", "status"]
     for name in _commands():
         command_permission(f"cli:conductor {name}")  # raises when undeclared
 

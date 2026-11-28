@@ -123,6 +123,10 @@ RUNNER_SPEC = ModuleSpec(
             "conductor.step_finished",
             "conductor.paused",
             "conductor.finished",
+            "conductor.review_ended",
+            "review.verdict_recorded",
+            "review.reply_recorded",
+            "review.released",
         ),
         tables=("runner_runs", "runner_pipelines"),
         note=(
@@ -130,7 +134,8 @@ RUNNER_SPEC = ModuleSpec(
             "`claude` executable for one stage; both events are system acts, and every judgement "
             "is written through MCP with the agent's provenance. The `conductor.*` events (plan "
             "tiers-and-autonomy C8) are system acts of the lifecycle conductor, derived from the "
-            "log without a table."
+            "log without a table. The `review.*` events are the agent acts of its review loop "
+            "(plan 2026-11-28-review-loops), also without a table."
         ),
     ),
 )

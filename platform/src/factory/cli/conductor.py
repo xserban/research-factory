@@ -76,3 +76,20 @@ def status_cmd(ctx: typer.Context, as_json: Annotated[bool, _JSON] = False) -> N
     with _reporting_errors():
         status = conductor_service.conductor_status(_resolve_project(state))
     _echo(status, as_json)
+
+
+@conductor_app.command("release-review")
+def release_review_cmd(
+    ctx: typer.Context,
+    note: Annotated[str, typer.Option("--note", help="Why the run may go on.")] = "",
+) -> None:
+    """Let the conductor go on past a review loop that ended with blocking findings open (pause
+    `review-disputed`); the findings stay open and labelled. Your act, recorded as you."""
+    from factory.cli.main import _reporting_errors, _resolve_project, _state
+    from factory.services import review_loop
+
+    state = _state(ctx)
+    with _reporting_errors():
+        project = _resolve_project(state)
+        released = review_loop.release(project, project.human_actor(), note)
+    typer.echo(f"released the review of step {released.step}; advance to go on")

@@ -380,6 +380,10 @@ _DEVELOP_READ: Final = (
 """The reads the hypothesis engine's skill names for the lead author and the drafter (corpus and
 selection, the finders, the technique views, quote verification). Every one is a
 `project:read` tool: none writes an event or closes a gate."""
+OPUS: Final = "claude-opus-5-5"
+"""The model of the few, short, judged conducted sessions: frame, write and their reviewers."""
+_REVIEW_REPLY: Final = (f"{_P}review_view", f"{_P}review_reply")
+_REVIEW_RECORD: Final = (f"{_P}review_view", f"{_P}review_record")
 _CONDUCT_READ: Final = (
     f"{_P}project_status",
     f"{_P}gate_status",
@@ -393,9 +397,11 @@ STAGES.update(
         # Lifecycle stages run by the conductor (`services/conductor.py`, plan tiers-and-autonomy
         # C8). Each allow-list leaves out the gate acts of its stage: a proposer never confirms,
         # releases or reviews what it proposed. Their pending unit is the conductor's current step.
+        # A conducted frame has no researcher to interview: `rf-frame-conducted` records the stated
+        # goal verbatim, fills the question from it and records the tier's protocol template.
         "frame": StageSpec(
-            model="claude-sonnet-5-5",
-            skill="rf-frame",
+            model=OPUS,
+            skill="rf-frame-conducted",
             role="proposer",
             tools=(
                 f"{_P}project_status",
@@ -404,10 +410,12 @@ STAGES.update(
                 f"{_P}seed_add",
                 f"{_P}seed_list",
                 f"{_P}probe_run",
+                f"{_P}protocol_from_template",
                 f"{_P}protocol_record",
                 f"{_P}protocol_view",
                 f"{_P}term_list",
                 f"{_P}vocabulary_propose",
+                *_REVIEW_REPLY,
             ),
             kinds=(),
             unit="frame step",
@@ -455,7 +463,7 @@ STAGES.update(
             fixed_cap=1,
         ),
         "write": StageSpec(
-            model="claude-sonnet-5-5",
+            model=OPUS,
             skill="rf-write",
             role="proposer",
             tools=(
@@ -477,6 +485,7 @@ STAGES.update(
                 f"{_P}draft_list",
                 f"{_P}draft_status",
                 f"{_P}draft_render",
+                *_REVIEW_REPLY,
             ),
             kinds=(),
             unit="write step",
@@ -582,6 +591,41 @@ STAGES.update(
             kinds=(),
             unit="work extracted (pass B)",
         ),
+        # The reviewers of the review loops (plan 2026-11-28-review-loops): read the step's output
+        # and record one verdict; they change nothing else.
+        "review-frame": StageSpec(
+            model=OPUS,
+            skill="rf-review",
+            role="verifier",
+            tools=(
+                f"{_P}project_status",
+                f"{_P}question_view",
+                f"{_P}seed_list",
+                f"{_P}protocol_view",
+                f"{_P}term_list",
+                *_REVIEW_RECORD,
+            ),
+            kinds=(),
+            unit="review round",
+            fixed_cap=1,
+        ),
+        "review-write": StageSpec(
+            model=OPUS,
+            skill="rf-review",
+            role="verifier",
+            tools=(
+                *_CONDUCT_READ,
+                f"{_P}question_view",
+                f"{_P}draft_list",
+                f"{_P}draft_status",
+                f"{_P}draft_render",
+                f"{_P}chat_verify",
+                *_REVIEW_RECORD,
+            ),
+            kinds=(),
+            unit="review round",
+            fixed_cap=1,
+        ),
         "conduct-verify": StageSpec(
             model="claude-sonnet-5-5",
             skill="rf-conductor",
@@ -620,6 +664,8 @@ CONDUCT_STAGES: Final = (
     "extract-b",
     "conduct-verify",
     "conduct-audit",
+    "review-frame",
+    "review-write",
 )
 """The stages the conductor starts; their pending unit is its current step (`conductor.pending`).
 `screen` and `extract` are also conductor steps but keep their own work-queue pending units."""
@@ -945,8 +991,11 @@ def _prompt(
             "You are one role session of a conducted run (`factory conductor`), in a session of "
             f"your own: the role is `{spec.role}`. Nobody answers questions during the run: ask "
             "nothing and wait for nothing. Do only your role; confirm, release or decide no gate "
-            "that a human or another role closes; if a tool refuses, report the refusal "
-            "verbatim and stop.\n\n"
+            "that a human or another role closes. If a tool that writes refuses, report the "
+            "refusal verbatim and stop; if a read refuses, note it and go on without it. When "
+            "`review_view` is in your tools and lists a `revise` verdict for this step, this run "
+            "is a revision: address each blocking finding in the step's output, then answer every "
+            "blocking finding with `review_reply` (`addressed` or `declined`, with a note).\n\n"
         )
     if stage == "screen-ft":
         from factory.services.screening import SCREEN_BATCH  # screening imports much

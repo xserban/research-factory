@@ -1,0 +1,323 @@
+"""The conductor's review loop (plan 2026-11-28-review-loops).
+
+A loop step (`LOOP_STEPS`) alternates its proposer and a reviewer session (the step's `verifier`
+role). The reviewer records one verdict per round (`record_verdict`); after a `revise` verdict the
+proposer runs again and answers each blocking finding (`record_reply`) before the next review.
+
+Invariants:
+- Rounds and finding ids (`R<round>.F<k>`) are numbered by the platform, and the step's output is
+  fingerprinted by the platform when a verdict is recorded; none of them is typed by an agent.
+- A verdict is accepted only while the conductor's open run is the reviewer of a loop step, and
+  once per reviewer run; a reply only while its open run is that step's proposer, once per round,
+  and it must answer every blocking finding of the last verdict. Refusals write nothing.
+- The end of the loop (`loop_end`) is computed from the verdicts alone: `accept`; round
+  `MAX_ROUNDS`; no progress (every blocking finding repeats a blocking finding of the round before
+  and there are no fewer); or a fingerprint equal to an earlier round's (`repeat`).
+- No projection table: the state is read from the log, as the conductor's is.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Final
+
+from pydantic import JsonValue
+
+from factory.canonical import canonical_json
+from factory.errors import FactoryValidationError, ValidationIssue
+from factory.events.envelope import Actor
+from factory.events.reader import read_typed
+from factory.model.base import StrictModel
+from factory.model.conductor import ReviewEndReason, ReviewOutcome
+from factory.model.review_loop import (
+    Finding,
+    FindingInput,
+    Reply,
+    ReviewReleased,
+    ReviewReplyRecorded,
+    ReviewVerdictRecorded,
+    Verdict,
+)
+from factory.services.context import Project
+
+LOOP_STEPS: Final = {"frame": "review-frame", "write": "review-write"}
+"""The steps with a review loop and the runner stage of each one's reviewer."""
+MAX_ROUNDS: Final = 5
+CONTINUE_TIERS: Final = ("brief", "deep")
+"""Tiers whose conductor continues past a loop that escaped with blocking findings open (they are
+labelled in the output); at other tiers the conductor pauses with `review-disputed`."""
+EVENT_TYPES: Final = ("review.verdict_recorded", "review.reply_recorded", "review.released")
+
+
+def is_loop_step(stage_id: str) -> bool:
+    return stage_id.split(":", 1)[0] in LOOP_STEPS
+
+
+def _refuse(field: str, reason: str) -> FactoryValidationError:
+    return FactoryValidationError([ValidationIssue(field, reason)])
+
+
+# ----------------------------------------------------------------------------- fingerprints
+
+
+def _frame_output(project: Project) -> JsonValue:
+    from factory.services.protocol import current_protocol
+    from factory.services.question import current_question
+    from factory.services.seeds import all_seeds
+
+    question = current_question(project)
+    protocol = current_protocol(project)
+    return {
+        "question": None if question is None else question.spec.model_dump(mode="json"),
+        "protocol": None if protocol is None else protocol.spec.model_dump(mode="json"),
+        "seeds": [s.model_dump(mode="json") for s in all_seeds(project)],
+    }
+
+
+def _write_output(project: Project) -> JsonValue:
+    from factory.services.drafts import list_drafts, live_sentences
+
+    return [
+        {
+            "draft_id": d.draft_id,
+            "title": d.title,
+            "sentences": [
+                {
+                    "section": r.section_id,
+                    "order": r.order,
+                    "text": r.text,
+                    "supports": list[JsonValue](r.supports),
+                }
+                for r in live_sentences(project, d.draft_id)
+            ],
+        }
+        for d in list_drafts(project)
+    ]
+
+
+def fingerprint(project: Project, stage_id: str) -> str:
+    """The sha256 of the loop step's output as the platform reads it now."""
+    stage = stage_id.split(":", 1)[0]
+    output = _frame_output(project) if stage == "frame" else _write_output(project)
+    return hashlib.sha256(canonical_json(output)).hexdigest()
+
+
+# ------------------------------------------------------------------------------- the record
+
+
+def verdict_events(
+    project: Project, conductor_id: str, step: int
+) -> list[tuple[str, ReviewVerdictRecorded]]:
+    """The verdicts of a step's loop with their event ids, in log order (agent acts only)."""
+    out = [
+        (e.id, ReviewVerdictRecorded.model_validate(e.payload))
+        for e in read_typed(project.paths.events_dir, project.catalog, ("review.verdict_recorded",))
+        if e.actor.kind == "agent"
+    ]
+    return [(i, v) for i, v in out if v.conductor_id == conductor_id and v.step == step]
+
+
+def verdicts(project: Project, conductor_id: str, step: int) -> list[ReviewVerdictRecorded]:
+    return [v for _, v in verdict_events(project, conductor_id, step)]
+
+
+def released(project: Project, conductor_id: str, step: int) -> bool:
+    """Whether a human released the step's escaped loop (`review.released`)."""
+    return any(
+        e.actor.kind == "human"
+        and e.payload["conductor_id"] == conductor_id
+        and e.payload["step"] == step
+        for e in read_typed(project.paths.events_dir, project.catalog, ("review.released",))
+    )
+
+
+def replies(project: Project, conductor_id: str, step: int) -> list[ReviewReplyRecorded]:
+    out = [
+        ReviewReplyRecorded.model_validate(e.payload)
+        for e in read_typed(project.paths.events_dir, project.catalog, ("review.reply_recorded",))
+        if e.actor.kind == "agent"
+    ]
+    return [r for r in out if r.conductor_id == conductor_id and r.step == step]
+
+
+@dataclass(frozen=True)
+class LoopEnd:
+    outcome: ReviewOutcome
+    reason: ReviewEndReason
+    rounds: int
+    open_findings: tuple[str, ...]
+
+
+def _blocking(v: ReviewVerdictRecorded) -> list[Finding]:
+    return [f for f in v.findings if f.severity == "blocking"]
+
+
+def loop_end(recorded: Sequence[ReviewVerdictRecorded]) -> LoopEnd | None:
+    """Whether the loop has ended after the verdicts so far; None while it goes on (or before the
+    first verdict)."""
+    if not recorded:
+        return None
+    last = recorded[-1]
+    rounds = len(recorded)
+    if last.verdict == "accept":
+        return LoopEnd("accepted", "accepted", rounds, ())
+    open_ids = tuple(f.finding_id for f in _blocking(last))
+    if rounds >= MAX_ROUNDS:
+        return LoopEnd("escaped", "max-rounds", rounds, open_ids)
+    if any(v.fingerprint == last.fingerprint for v in recorded[:-1]):
+        return LoopEnd("escaped", "repeat", rounds, open_ids)
+    if rounds >= 2:
+        before = {f.finding_id for f in _blocking(recorded[-2])}
+        now = _blocking(last)
+        if len(now) >= len(before) and all(f.repeats in before for f in now):
+            return LoopEnd("escaped", "no-progress", rounds, open_ids)
+    return None
+
+
+# ---------------------------------------------------------------------------------- writing
+
+
+def _require_agent(actor: Actor) -> None:
+    if actor.kind != "agent":
+        raise _refuse("actor", "only an agent session records a review act")
+
+
+def record_verdict(
+    project: Project,
+    actor: Actor,
+    verdict: Verdict,
+    findings: Sequence[FindingInput],
+    summary: str,
+) -> ReviewVerdictRecorded:
+    """Record the reviewer's verdict of the open round. Refused, nothing written, outside a
+    reviewer run of a loop step, a second time in one run, an ended loop, or a `repeats` naming
+    no earlier finding."""
+    from factory.services import conductor
+
+    _require_agent(actor)
+    with project.writing():
+        run = conductor.open_role_run(project)
+        if run is None or run.role != "verifier" or not is_loop_step(run.stage_id):
+            raise _refuse("run", "no reviewer run of a loop step is open")
+        recorded = verdict_events(project, run.conductor_id, run.step)
+        if any(event_id > run.started_event_id for event_id, _ in recorded):
+            raise _refuse("run", "this reviewer run has already recorded its verdict")
+        done = [v for _, v in recorded]
+        if loop_end(done) is not None:
+            raise _refuse("run", "the review loop of this step has ended")
+        earlier = {f.finding_id for v in done for f in v.findings}
+        stray = sorted({f.repeats for f in findings if f.repeats and f.repeats not in earlier})
+        if stray:
+            raise _refuse("findings", f"repeats names no earlier finding: {', '.join(stray)}")
+        number = len(done) + 1
+        try:
+            payload = ReviewVerdictRecorded(
+                conductor_id=run.conductor_id,
+                step=run.step,
+                stage_id=run.stage_id,
+                round=number,
+                verdict=verdict,
+                findings=tuple(
+                    Finding(finding_id=f"R{number}.F{k}", **f.model_dump())
+                    for k, f in enumerate(findings, start=1)
+                ),
+                summary=summary,
+                fingerprint=fingerprint(project, run.stage_id),
+            )
+        except ValueError as exc:
+            raise _refuse("verdict", str(exc).splitlines()[-1]) from exc
+        blob = project.blobs.put_json(payload.model_dump(mode="json"))
+        project.record(
+            [project.events.make("review.verdict_recorded", payload, actor, input_blob=blob)]
+        )
+    return payload
+
+
+def record_reply(project: Project, actor: Actor, answers: Sequence[Reply]) -> ReviewReplyRecorded:
+    """Record the proposer's answers to the last `revise` verdict of its step. Refused, nothing
+    written, outside a proposer run of a loop step, with no `revise` verdict to answer, a second
+    time for one round, an id not in that verdict, or a blocking finding left unanswered."""
+    from factory.services import conductor
+
+    _require_agent(actor)
+    with project.writing():
+        run = conductor.open_role_run(project)
+        if run is None or run.role != "proposer" or not is_loop_step(run.stage_id):
+            raise _refuse("run", "no proposer run of a loop step is open")
+        done = verdicts(project, run.conductor_id, run.step)
+        if not done or done[-1].verdict != "revise":
+            raise _refuse("run", "there is no revise verdict to answer")
+        last = done[-1]
+        if any(r.round == last.round for r in replies(project, run.conductor_id, run.step)):
+            raise _refuse("replies", f"round {last.round} is already answered")
+        known = {f.finding_id for f in last.findings}
+        unknown = sorted({a.finding_id for a in answers} - known)
+        if unknown:
+            raise _refuse("replies", f"not findings of round {last.round}: {', '.join(unknown)}")
+        missing = [f.finding_id for f in _blocking(last) if f.finding_id not in
+                   {a.finding_id for a in answers}]  # fmt: skip
+        if missing:
+            raise _refuse("replies", f"blocking findings unanswered: {', '.join(missing)}")
+        payload = ReviewReplyRecorded(
+            conductor_id=run.conductor_id, step=run.step, round=last.round, replies=tuple(answers)
+        )
+        blob = project.blobs.put_json(payload.model_dump(mode="json"))
+        project.record(
+            [project.events.make("review.reply_recorded", payload, actor, input_blob=blob)]
+        )
+    return payload
+
+
+# ------------------------------------------------------------------------------------- view
+
+
+class ReviewView(StrictModel):
+    conductor_id: str | None
+    step: int | None
+    stage_id: str | None
+    max_rounds: int = MAX_ROUNDS
+    verdicts: tuple[ReviewVerdictRecorded, ...] = ()
+    replies: tuple[ReviewReplyRecorded, ...] = ()
+    ended: str | None = None
+    """`<outcome>: <reason>` once the loop has ended."""
+
+
+def review_view(project: Project) -> ReviewView:
+    """The review loop of the conductor's current loop step: its verdicts and replies so far."""
+    from factory.services import conductor
+
+    run = conductor.open_role_run(project)
+    if run is None or not is_loop_step(run.stage_id):
+        return ReviewView(conductor_id=None, step=None, stage_id=None)
+    done = verdicts(project, run.conductor_id, run.step)
+    end = loop_end(done)
+    return ReviewView(
+        conductor_id=run.conductor_id,
+        step=run.step,
+        stage_id=run.stage_id,
+        verdicts=tuple(done),
+        replies=tuple(replies(project, run.conductor_id, run.step)),
+        ended=None if end is None else f"{end.outcome}: {end.reason}",
+    )
+
+
+def release(project: Project, actor: Actor, note: str) -> ReviewReleased:
+    """A human releases the escaped loop at which the conductor paused (`review-disputed`): the
+    run continues with the findings open and labelled. Refused, nothing written, for a non-human
+    actor or when the conductor is not paused on a disputed loop."""
+    from factory.services import conductor
+
+    if actor.kind != "human":
+        raise _refuse("actor", "only a human releases a disputed review")
+    with project.writing():
+        status = conductor.conductor_status(project)
+        if status.state != "paused" or status.reason != "review-disputed":
+            raise _refuse("conductor", "the conductor is not paused on a disputed review")
+        step = status.steps.index(status.stage_id or "")
+        payload = ReviewReleased(
+            conductor_id=status.conductor_id or "", step=step, note=note.strip() or "released"
+        )
+        project.record([project.events.make("review.released", payload, actor)])
+    return payload
