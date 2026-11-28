@@ -362,6 +362,7 @@ ASSETS: Final[dict[str, tuple[str, str]]] = {
     "kit.css": ("hub_ui/kit.css", "text/css; charset=utf-8"),
     "scope.js": ("hub_ui/scope.js", "text/javascript; charset=utf-8"),
     "scope-bar.js": ("hub_ui/scope-bar.js", "text/javascript; charset=utf-8"),
+    "chapters.js": ("hub_ui/chapters.js", "text/javascript; charset=utf-8"),
     "shell.js": ("hub_ui/shell.js", "text/javascript; charset=utf-8"),
     "pages/overview.js": ("hub_ui/pages/overview.js", "text/javascript; charset=utf-8"),
     "pages/corpus.js": ("hub_ui/pages/corpus.js", "text/javascript; charset=utf-8"),
@@ -646,6 +647,7 @@ def page_html(
     assets = [
         f'<script src="assets/scope.js?v={v}"></script>',
         f'<script src="assets/scope-bar.js?v={v}"></script>',
+        f'<script src="assets/chapters.js?v={v}"></script>',
         f'<script src="assets/shell.js?v={v}"></script>',
     ] + [f'<script src="assets/{html.escape(s, quote=True)}?v={v}"></script>' for s in scripts]
     page_map = html.escape(

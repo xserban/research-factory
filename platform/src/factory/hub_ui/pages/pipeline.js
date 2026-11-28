@@ -92,11 +92,11 @@ HUB.load(['shell', 'pipeline']).then(d => {
   }
 
   /* ---------- helpers ---------- */
-  const TABS = [['control', 'Control room'], ['queue', 'Work queue'], ['activity', 'Activity']];
-  const st = { tab: 'control', state: 'all', stage: 'all', q: '' };
+  const TABS = [['story', 'The story'], ['control', 'Control room'], ['queue', 'Work queue'], ['activity', 'Activity']];
+  const st = { tab: 'story', state: 'all', stage: 'all', q: '' };
   const readHash = () => {
     const p = H.hash.get();
-    st.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : 'control';
+    st.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : 'story';
     st.state = ['all', 'done', 'pending', 'n/a', 'stopped'].includes(p.get('state')) ? p.get('state') : 'all';
     st.stage = p.get('stage') || 'all'; st.q = p.get('q') || '';
   };
@@ -381,18 +381,104 @@ HUB.load(['shell', 'pipeline']).then(d => {
   }
 
   /* ================= render ================= */
+
+  /* ================= The story: one chapter per stage, plots drawn from this page's payload only ================= */
+  const CHK = window.HUB_CH;
+  const inf = (h, l) => h ? H.info(h, l) : '';
+  let storyView = null;
+  const stn = k => STATIONS.find(s => s.key === k);
+  const stHref = s => (s && s.page ? s.page + '.html' : '');
+  const sumOf = a => a.reduce((t, x) => t + (x || 0), 0);
+  function story() {
+    const chs = [];
+    const add = c => { c.n = chs.length + 1; chs.push(c); };
+    const sSearch = stn('search'), sScreen = stn('screen'), sFull = stn('fulltext'), sConv = stn('convert'), sMine = stn('mine');
+    const sSyn = stn('synthesize'), sRep = stn('report');
+    const noun = s => (s && s.sub) || '';
+
+    /* 1. identified and screened */
+    if (sSearch || sScreen) {
+      const rows = [];
+      if (sSearch) rows.push({ label: sSearch.label || 'Found', value: sSearch.n, tone: 'acc', href: stHref(sSearch), note: noun(sSearch) });
+      if (sScreen) rows.push({ label: sScreen.label || 'Screened', value: sScreen.n, of: sScreen.of, tone: 'inc', href: stHref(sScreen), note: sScreen.pending ? `${fmt(sScreen.pending)} screening units still open` : '' });
+      const lead = [sSearch ? `${CHK.num(sSearch.n)} ${noun(sSearch) || 'found'}` : '', sScreen ? `${CHK.xofy(sScreen.n, sScreen.of, noun(sScreen))}` : ''].filter(Boolean).join('; ') + '.';
+      add({ id: 'screened', kicker: 'Identified and screened', title: sScreen ? 'From the search to the screen' : 'The search', lead, count: sScreen ? CHK.xofy(sScreen.n, sScreen.of) : CHK.num(sSearch.n),
+        info: inf(M.stations, 'About the stations'), link: sScreen ? { href: stHref(sScreen), text: 'Open the stage page →' } : null,
+        body: CHK.hbars(rows, { unit: '', label: 'Records found and screened', max: Math.max(sSearch ? sSearch.n : 0, sScreen ? (sScreen.of || sScreen.n) : 0) }) });
+    }
+    /* 2. full text: coverage against the number sought */
+    if (sFull || sConv) {
+      const rows = [sFull, sConv].filter(Boolean).map((s, i) => ({ label: s.label, value: s.n, of: s.of, tone: i ? 'l-benchmark' : 'inc', href: stHref(s), note: noun(s) }));
+      const parts = [sFull, sConv].filter(Boolean).map(s => CHK.xofy(s.n, s.of, noun(s)));
+      add({ id: 'fulltext', kicker: 'Full text', title: 'Reading the papers in full', lead: parts.join('; ') + '.', count: parts[0],
+        link: { href: stHref(sFull || sConv), text: 'Open the stage page →' }, body: CHK.hbars(rows, { label: 'Full-text coverage', unit: '' }) });
+    }
+    /* 3. mining: one bar per open or finished pass */
+    const passes = ((D.activity || {}).passes || []).filter(p => p && p.kind === 'miner' && p.total != null);
+    if (passes.length || sMine) {
+      const CAPN = 24, shown = passes.slice(0, CAPN);
+      const done = passes.filter(p => p.total && p.done >= p.total).length;
+      const rows = shown.map(p => ({ label: `${p.name}${p.version != null ? '@' + p.version : ''}${p.pass_label ? ' · ' + p.pass_label : ''}${p.mode ? ' · ' + p.mode : ''}`, value: p.done, of: p.total, tone: p.done >= p.total ? 'inc' : 'acc', note: p.abandoned ? `${fmt(p.abandoned)} abandoned` : '' }));
+      const lead = [sMine ? `${CHK.num(sMine.n)} ${noun(sMine) || 'rows'}` : '', passes.length ? `${CHK.xofy(done, passes.length, 'miner passes complete')}` : ''].filter(Boolean).join('; ') + '.';
+      add({ id: 'mined', kicker: 'Mined', title: 'What the miners have read', lead, count: passes.length ? CHK.xofy(done, passes.length, 'passes') : CHK.num(sMine.n),
+        info: inf(M.passes, 'About passes'), link: sMine ? { href: stHref(sMine), text: 'Open the stage page →' } : null,
+        body: (rows.length ? CHK.hbars(rows, { label: 'Miner passes: done of total', unit: '' }) : `<p class="ch-empty">No miner pass is open.</p>`)
+          + (passes.length > CAPN ? `<p class="ch-cap">Showing ${fmt(CAPN)} of ${fmt(passes.length)} passes.</p>` : '') });
+    }
+    /* 4. what waits */
+    const waiting = STAGES.filter(s => s.applies);
+    if (STAGES.length) {
+      const idle = STAGES.filter(s => !s.applies);
+      const total = sumOf(waiting.map(s => s.pending));
+      const gates = D.next_actions || [];
+      const rows = waiting.map(s => ({ label: s.label, value: s.pending || 0, tone: 'l-core', note: s.reason || '' }));
+      const lead = `${CHK.num(total)} units wait across ${CHK.num(waiting.filter(s => s.pending).length)} of ${CHK.num(waiting.length)} stages that apply${gates.length ? `; ${CHK.num(sumOf(gates.map(g => g.count)))} items wait for the researcher` : ''}.`;
+      add({ id: 'waiting', kicker: 'Waiting', title: 'What is left to do', lead, count: `${CHK.num(total)} units open`,
+        info: inf(M.pending, 'About pending work'),
+        body: (rows.length ? CHK.hbars(rows, { label: 'Open units per stage', unit: '' }) : `<p class="ch-empty">No stage applies yet.</p>`)
+          + (idle.length ? `<p class="ch-cap">Not applicable yet: ${idle.map(s => esc(s.label)).join(', ')}.</p>` : '')
+          + `<p class="ch-cap"><button type="button" class="chip" data-tab="control">Open the control room</button></p>` });
+    }
+    /* 5. activity over time */
+    if (HEART.length) {
+      const counts = HEART.map(x => x[1]), total = sumOf(counts), top = counts.indexOf(Math.max(...counts));
+      const lead = `${CHK.xofy(total, STATUS.events_total, 'events recorded')} over ${CHK.num(HEART.length)} days; the busiest day was ${HEART[top][0]} (${CHK.num(counts[top])}).`;
+      add({ id: 'activity', kicker: 'Over time', title: 'Events per day', lead, count: `${CHK.num(HEART.length)} days`,
+        info: inf(M.heartbeat, 'About the heartbeat'),
+        body: CHK.slot('beat', 'Events recorded per day') });
+    }
+    /* 6. downstream */
+    const down = [sSyn, sRep].filter(Boolean);
+    if (down.length) {
+      const rows = down.map((s, i) => ({ label: s.label, value: s.n, of: s.of, tone: i ? 'l-adjacent' : 'l-applied', href: stHref(s), note: noun(s) }));
+      add({ id: 'written', kicker: 'Synthesised and written', title: 'From findings to a report', lead: down.map(s => `${CHK.xofy(s.n, s.of, noun(s))}`).join('; ') + '.', count: CHK.xofy(down[0].n, down[0].of),
+        link: { href: stHref(down[down.length - 1]), text: 'Open the stage page →' }, body: CHK.hbars(rows, { label: 'Synthesis and write-up', unit: '', max: Math.max(1, ...down.map(s => s.n || 0)) }) });
+    }
+    const lead = chs.length ? `${CHK.num(chs.length)} chapters, from the search to the write-up. Every figure is read from the project's own records.` : 'The pipeline has no stations yet.';
+    const body = chs.length ? CHK.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CHK.chapter).join('') : empty('No station reports figures yet.');
+    return { lead, body: `<div id="pl-story">${body}</div>` };
+  }
+  function mountStory() {
+    if (storyView) { storyView.destroy(); storyView = null; }
+    const host = main.querySelector('#pl-story');
+    if (!host || !CHK) return;
+    storyView = CHK.mount(host, { tip: H.tip, draw: { beat: w => CHK.columns({ width: w, label: 'Events recorded per day', unit: 'events',
+      cats: HEART.map(x => ({ label: String(x[0]).slice(5), long: String(x[0]) })), series: [{ key: 'events', label: 'events', tone: 'acc', values: HEART.map(x => x[1]) }] }) } });
+  }
+
   function render() {
-    const view = { control, queue, activity }[st.tab]();
+    const view = { story, control, queue, activity }[st.tab]();
     main.innerHTML = H.header({ title: 'Pipeline', sub: 'Where the work stands and what runs next.', level: 1 }) +
       `<p class="lead pl-lead" id="pl-lead">${esc(view.lead)}</p>` +
       `<div class="pl-tabs"><div class="seg" role="group" aria-label="View">${TABS.map(t => `<button type="button" data-tab="${t[0]}" aria-pressed="${st.tab === t[0]}">${t[1]}</button>`).join('')}</div></div>` + view.body +
       (H.SETS_NOTE ? `<p class="meta" style="margin-top:32px">${H.info(esc(H.SETS_NOTE), 'About the paper counts')}</p>` : '');
     wire();
     schedule();
+    mountStory();
   }
 
   function wire() {
-    main.querySelectorAll('[data-tab]').forEach(b => { b.onclick = () => go({ tab: b.dataset.tab === 'control' ? null : b.dataset.tab }); });
+    main.querySelectorAll('[data-tab]').forEach(b => { b.onclick = () => go({ tab: b.dataset.tab === 'story' ? null : b.dataset.tab }); });
     wireOpen(main);
     main.querySelectorAll('[data-f]').forEach(b => { b.onclick = () => go({ [b.dataset.f]: b.dataset.v === 'all' ? null : b.dataset.v }); });
     const sel = main.querySelector('[data-stage]'); if (sel) sel.onchange = () => go({ stage: sel.value === 'all' ? null : sel.value });

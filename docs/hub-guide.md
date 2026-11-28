@@ -214,6 +214,20 @@ answers (P1, P10); `[` folds the rail, remembered per browser (P12); Ctrl K stil
 papers. Served hubs mark pages whose data is being rebuilt with a spinner and the word "building" (a
 count on the section tab; "!" when a build failed), updated in place every 5 s.
 
+### Chapter kit (`hub_ui/chapters.js`, `HUB_CH`)
+
+The Overview's design language, reusable: numbered chapters (kicker, title, a lead sentence built from payload
+numbers, an `n of N` label, an info panel, a link), plots (horizontal bars from zero with an optional `of` track,
+stacked columns, a line with reference and annotations) with gridlines, axes and focusable marks with tooltips,
+and reveal on scroll. Rules: figures are computed (`num`, `pctText`, `xofy`), never typed; every colour is a token
+name passed to `tone()`, so a theme change needs no redraw; the plots start at zero; reveal uses an
+IntersectionObserver and only changes opacity and transform (never `display` or `visibility`), a focus inside a
+chapter reveals it, `prefers-reduced-motion` and print show everything at once; the chapter jump pills are
+buttons (the URL hash belongs to the page's own state). A chapter whose data the payload lacks is left out.
+Used by `pipeline` and `flow` (the default "The story" tab; the earlier tabs are unchanged). Styles: the
+"chapter kit" section of `kit.css`; tests: `test_hub_ui_chapters.py` (pure helpers, Node) and
+`test_hub_ui_chapters_pages.py` (built pages).
+
 ## 7. Adding a page: the steps
 
 1. **Payload builder** (`services/hub_<name>.py`): `build(ctx: HubContext) -> dict`. Pure over the

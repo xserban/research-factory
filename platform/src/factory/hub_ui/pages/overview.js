@@ -262,7 +262,7 @@ HUB.load(['shell', 'overview']).then(d => {
   const TOTAL_STAGES = STAGE_NAMES.length;
   /* the stages shown: the facet chapter is left out when the project has no such facet */
   const STAGES_SHOWN = STAGE_NAMES.map((_, i) => i).filter(i => i !== 3 || HAS_FACET);
-  const pad2 = n => String(n).padStart(2, '0');
+  const pad2 = HUB_CH.pad2;
 
   const ymLabel = m => (m && m.length >= 7 ? `${MON[+m.slice(5, 7) - 1] || ''} ${m.slice(0, 4)}` : String(m || ''));
   const ymShort = m => (m && m.length >= 7 ? `${MON[+m.slice(5, 7) - 1] || ''} '${m.slice(2, 4)}` : String(m || ''));
@@ -279,16 +279,7 @@ HUB.load(['shell', 'overview']).then(d => {
     return ((h >>> 0) % 10000) / 10000;
   };
 
-  const shortTitle = (t, max = 30) => {
-    let s = String(t || '').split(/[:–—]/)[0].replace(/^(The |A |An )/i, '').trim();
-    if (s.length > max) {
-      s = s.slice(0, max);
-      const sp = s.lastIndexOf(' ');
-      if (sp > 10) s = s.slice(0, sp);
-      s += '…';
-    }
-    return s;
-  };
+  const shortTitle = HUB_CH.shortTitle;
 
   const easeInOutCubic = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
@@ -2352,10 +2343,7 @@ ${waitHtml}
     const h = tb ? tb.offsetHeight : 62;
     document.documentElement.style.setProperty('--ov-top-h', `${h}px`);
   }
-  const topbarEl = document.querySelector('.topbar');
-  if (topbarEl && window.ResizeObserver) {
-    new ResizeObserver(syncTopbarHeight).observe(topbarEl);
-  }
+  HUB_CH.trackTopbar('--ov-top-h');
 
   document.addEventListener('hub:theme', () => {
     readPalette();
