@@ -1,8 +1,9 @@
-/* Method page: Lifecycle, Steps and Taxonomy. Payload: method (services/hub_method.py). Every number comes
+/* Method page: The story (default), Lifecycle, Steps and Taxonomy. Payload: method (services/hub_method.py). Every number comes
    from the payload; the nine stages, the name map and the sequence counts are computed there. The only counts
    made here are the filtered ones (layer, mode, text), taken over rows the payload carries.
    Hash state: tab, layer, mode, stage (an arc joins two stages with "|"), seq (t:a>b, l:a>b, o:<n>, s:<stage>),
-   sstage, actor, chk, lim, q (steps), tax, v, cat (taxonomy). */
+   sstage, actor, chk, lim, q (steps), tax, v, cat (taxonomy). A hash with any of these and no tab opens the
+   Lifecycle (the old default); an empty hash opens the story. */
 HUB.load(['shell', 'method']).then(d => {
   const H = HUB.init(d.shell);
   const main = H.mount({ page: 'method', crumb: 'Method' });
@@ -10,7 +11,7 @@ HUB.load(['shell', 'method']).then(d => {
   const M = d.method, L = M.lifecycle, SQ = L.sequences, ST = M.steps, TX = M.taxonomy, ME = M.methods || {};
   const STAGES = L.stages, NAME = Object.fromEntries(STAGES.map(s => [s.id, s.name]));
   const ids = STAGES.map(s => s.id), N = ids.length, IDX = Object.fromEntries(ids.map((s, i) => [s, i]));
-  const TABS = [['lifecycle', 'Lifecycle'], ['steps', 'Steps'], ['taxonomy', 'Taxonomy']];
+  const TABS = [['story', 'The story'], ['lifecycle', 'Lifecycle'], ['steps', 'Steps'], ['taxonomy', 'Taxonomy']];
   const ACTOR_LABEL = { automated: 'automated', 'human-assisted': 'human-assisted', human: 'human', 'not-stated': 'not stated', '': 'not stated' };
   const ACTOR_COLOR = { automated: 'var(--acc)', 'human-assisted': 'var(--h-feedback)', human: 'var(--h-collab)' };
   const actorColor = a => ACTOR_COLOR[a] || 'var(--h-null)';
@@ -68,16 +69,19 @@ HUB.load(['shell', 'method']).then(d => {
     document.head.appendChild(s);
   }
 
-  const S = { tab: 'lifecycle' };
+  const S = { tab: 'story' };
+  let storyView = null;
+  const OLD_KEYS = ['layer', 'mode', 'stage', 'seq', 'sstage', 'actor', 'chk', 'lim', 'q', 'tax', 'v', 'cat'];
   const readHash = () => {
     const p = H.hash.get();
-    S.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : 'lifecycle';
+    S.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : OLD_KEYS.some(k => p.get(k)) ? 'lifecycle' : 'story';
     S.layer = p.get('layer') || 'all'; S.mode = p.get('mode') || 'any'; S.stage = p.get('stage') || '';
     S.seq = p.get('seq') || ''; S.sstage = p.get('sstage') || 'all';
     S.actor = p.get('actor') || 'any'; S.chk = p.get('chk') === '1'; S.lim = p.get('lim') === '1'; S.q = p.get('q') || '';
     S.tax = p.get('tax') || ''; S.v = +p.get('v') || 0; S.cat = p.get('cat') || '';
   };
-  const go = obj => { H.hash.set(obj); readHash(); render(); };
+  /* A page-state change keeps the current view explicit in the hash (an empty hash is the story). */
+  const go = obj => { if (!('tab' in obj) && S.tab !== 'story') obj = { ...obj, tab: S.tab }; H.hash.set(obj); readHash(); render(); };
   const paperLink = (id, title) => H.byId && H.byId.has(id)
     ? `<a href="#" data-open="${esc(id)}">${esc(title)}</a>` : `<span>${esc(title)}</span>`;
   const sn = id => NAME[id] || id;
@@ -309,15 +313,122 @@ HUB.load(['shell', 'method']).then(d => {
       ${g.dimensions.map(dm => `<h3 class="h3">${esc(dm.title)}</h3><table class="t"><thead><tr><th>Category</th><th>Keyword pattern</th></tr></thead><tbody>${dm.categories.map(c => `<tr><td>${esc(c.name)}</td><td><code>${esc(c.pattern || '(matches none)')}</code></td></tr>`).join('')}</tbody></table>`).join('')}</details>`;
   }
 
+  /* ---------- The story: one chapter per part of the method the payload describes ---------- */
+  /* A chapter whose data the payload lacks is left out. Whole-pass figures: this page has no scope. Missing from
+     the payload (not added here): agreement or audit figures for the stage miner, a date or run for each miner
+     pass, and the search, screening and synthesis stages of the review itself (they sit on Pipeline and Sources). */
+  function storyChapters() {
+    const CH = window.HUB_CH, num = CH.num, pctT = CH.pctText, xofy = CH.xofy;
+    const inf = (h, l) => h ? info(h, l) : '';
+    const chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
+    const plural = (n, a, b) => num(n) + ' ' + (n === 1 ? a : b);
+    const desc = rows => rows.slice().sort((a, b) => b.value - a.value);
+    const W = L.works.length;
+    const LT = { core: 'l-core', benchmark: 'l-benchmark', applied: 'l-applied', adjacent: 'l-adjacent', background: 'l-background' };
+    const MT = { automated: 'acc', 'human-assisted': 'h-feedback', human: 'h-collab', 'mentioned-only': 'mut' };
+
+    /* 1. the stages and how many papers cover each */
+    const cover = L.matrix.filter(r => r.n > 0);
+    if (W > 0 && cover.length) {
+      const top = cover.slice().sort((a, b) => b.n - a.n)[0];
+      add({ id: 'stages', kicker: 'Stages', title: 'Which stages the papers cover',
+        lead: plural(W, 'paper is', 'papers are') + ' placed in the stages; ' + num(cover.length) + ' of ' + num(STAGES.length) + ' stages are covered by at least one, most often ' + sn(top.stage) + ' (' + xofy(top.n, W) + ').',
+        count: xofy(cover.length, STAGES.length, 'stages'), info: inf(ME.stage_matrix, 'About the stage counts'),
+        body: CH.hbars(L.matrix.map(r => ({ label: sn(r.stage), value: r.n, of: W, tone: 'acc' })), { label: 'Papers per stage', max: W }) + '<p class="ch-cap">A paper that covers several stages counts once in each.</p>' });
+    }
+
+    /* 2. the layers of those papers, stage by stage */
+    const lays = L.layers.filter(l => l.n > 0);
+    if (W > 0 && lays.length > 0 && cover.length) {
+      const big = lays.slice().sort((a, b) => b.n - a.n)[0];
+      add({ id: 'layers', kicker: 'Layers', title: 'Which layers they come from',
+        lead: 'The papers fall in ' + plural(lays.length, 'layer', 'layers') + '; ' + H.layerLabel(big.id) + ' is the largest (' + xofy(big.n, W) + ').',
+        count: plural(lays.length, 'layer', 'layers'),
+        body: CH.slot('layers', 'Papers per stage, by layer') + CH.legend(lays.map(l => ({ label: H.layerLabel(l.id), tone: LT[l.id] || 'dim', n: l.n }))),
+        draw: w => CH.columns({ width: w, label: 'Papers per stage, by layer', unit: 'papers', cats: L.matrix.map(r => ({ label: sn(r.stage).split(/[ -]/)[0], long: sn(r.stage) })),
+          series: lays.map(l => ({ label: H.layerLabel(l.id), tone: LT[l.id] || 'dim', values: L.matrix.map(r => (r.layers || {})[l.id] || 0) })) }) });
+    }
+
+    /* 3. how each stage is covered */
+    const byMode = L.modes.map(m => ({ m, n: L.stage_mode.reduce((a, r) => a + ((r.modes || {})[m] || 0), 0) }));
+    const pairs = byMode.reduce((a, r) => a + r.n, 0);
+    if (pairs > 0) {
+      const top = byMode.slice().sort((a, b) => b.n - a.n)[0];
+      add({ id: 'modes', kicker: 'Modes', title: 'How the stages are carried out',
+        lead: num(pairs) + ' paper-and-stage pairs are coded by mode; ' + (MODE_LABEL[top.m] || top.m) + ' is the most common (' + xofy(top.n, pairs) + ').',
+        count: plural(pairs, 'pair', 'pairs'), info: inf(ME.stage_mode, 'About the modes'),
+        body: CH.hbars(byMode.map(r => ({ label: MODE_LABEL[r.m] || r.m, value: r.n, of: pairs, tone: MT[r.m] || 'mut' })), { label: 'Paper-and-stage pairs, by mode', max: pairs }) });
+    }
+
+    /* 4. breadth: stages per paper */
+    const br = (L.distinct_stages || []).filter(d => d.n > 0), brN = br.reduce((a, d) => a + d.n, 0);
+    if (brN > 0) {
+      const top = br.slice().sort((a, b) => b.n - a.n || a.k - b.k)[0], widest = Math.max(...br.map(d => d.k));
+      add({ id: 'breadth', kicker: 'Breadth', title: 'How many stages one paper spans',
+        lead: 'Most papers cover ' + plural(top.k, 'stage', 'stages') + ' (' + xofy(top.n, brN) + '); the widest covers ' + num(widest) + '.',
+        count: plural(brN, 'paper', 'papers'), info: inf(ME.stage_count, 'About stages per paper'),
+        body: CH.hbars(br.map(d => ({ label: plural(d.k, 'stage', 'stages'), value: d.n, of: brN, tone: 'l-applied' })), { label: 'Papers, by number of stages covered', max: brN }) });
+    }
+
+    /* 5. order: where papers begin and the orders they follow */
+    if (SQ.n_papers > 0) {
+      const ent = STAGES.map(s => ({ label: s.name, value: SQ.entry[s.id] || 0, of: SQ.n_papers, tone: 'inc' })).filter(r => r.value > 0);
+      const ords = SQ.orders.slice(0, 5).map(o => ({ label: o.path.map(sn).join(' → '), value: o.n, of: SQ.n_papers, tone: 'acc' }));
+      const loops = SQ.loops.reduce((a, l) => a + l.n, 0), topE = desc(ent)[0];
+      add({ id: 'order', kicker: 'Order', title: 'In what order they run the stages',
+        lead: plural(SQ.n_papers, 'paper has', 'papers have') + ' an ordered sequence (' + plural(SQ.n_rows, 'stage row', 'stage rows') + ')' + (topE ? '; the commonest start is ' + topE.label + ' (' + xofy(topE.value, SQ.n_papers) + ')' : '') +
+          '; ' + plural(loops, 'loop back is', 'loops back are') + ' recorded.',
+        count: plural(SQ.n_papers, 'paper', 'papers'), info: inf(ME.sequences, 'About the sequences'),
+        body: (ent.length ? '<p class="ch-sub">Where papers start</p>' + CH.hbars(desc(ent), { label: 'Papers, by first stage', max: SQ.n_papers }) : '') +
+          (ords.length ? '<p class="ch-sub">Most common orders</p>' + CH.hbars(ords, { label: 'Papers, by order of stages', max: SQ.n_papers }) : '') });
+    }
+
+    /* 6. steps */
+    const stp = ST.stages.filter(s => s.n_steps > 0);
+    if (ST.n_rows > 0 && stp.length) {
+      const top = stp.slice().sort((a, b) => b.n_steps - a.n_steps)[0];
+      add({ id: 'steps', kicker: 'Steps', title: 'What a system does in each stage',
+        lead: plural(ST.n_rows, 'step is', 'steps are') + ' read from ' + plural(ST.n_works, 'paper', 'papers') + '; ' + top.name + ' has the most (' + xofy(top.n_steps, ST.n_rows) + ').',
+        count: plural(ST.n_rows, 'step', 'steps'), info: inf(ME.steps, 'About the steps'),
+        body: CH.hbars(ST.stages.map(s => ({ label: s.name, value: s.n_steps, of: ST.n_rows, tone: 'l-adjacent' })), { label: 'Steps per stage', max: ST.n_rows }) +
+          '<p class="ch-cap">Exploratory: the ' + esc(ST.miner) + ' miner has no calibration, so these steps are for reading, not evidence.</p>' });
+    }
+
+    /* 7. taxonomies */
+    const reg = TX.registered || [];
+    if (reg.length) {
+      const nv = reg.reduce((a, r) => a + (r.versions || []).length, 0);
+      add({ id: 'taxonomy', kicker: 'Taxonomy', title: 'The categories the project uses',
+        lead: plural(reg.length, 'taxonomy is', 'taxonomies are') + ' registered, in ' + plural(nv, 'version', 'versions') + '.',
+        count: plural(reg.length, 'taxonomy', 'taxonomies'), info: inf(ME.taxonomy, 'About the taxonomies'),
+        body: CH.hbars(reg.map(r => { const v = (r.versions || [])[0] || {}; return { label: r.name + ' v' + r.latest, value: v.n_categories || 0, tone: 'l-core', note: plural(v.n_dimensions || 0, 'dimension', 'dimensions') +
+          (r.open_proposals ? ' · ' + plural(r.open_proposals, 'open proposal', 'open proposals') : ''), tip: r.name + ': ' + plural(v.n_categories || 0, 'category', 'categories') + ' in the latest version' }; }),
+          { label: 'Categories in the latest version of each taxonomy' }) });
+    }
+    return chs;
+  }
+  function mountStory() {
+    const root = main.querySelector('#mt-story');
+    const CH = window.HUB_CH;
+    const chs = storyChapters();
+    if (!chs.length) { root.innerHTML = '<p class="meta">No stage, step or taxonomy is recorded yet, so there is no story to tell.</p>'; return; }
+    root.innerHTML = '<p class="meta">' + CH.num(chs.length) + ' chapters, from the stages to the categories. Whole-pass figures: no scope applies here.</p>' +
+      CH.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CH.chapter).join('');
+    const draw = {}; chs.forEach(c => { if (c.draw) draw[c.id] = c.draw; });
+    storyView = CH.mount(root, { tip: H.tip, draw });
+  }
+
   /* ---------- page ---------- */
   function render() {
-    const body = { lifecycle, steps: stepsView, taxonomy: taxView }[S.tab]();
-    main.innerHTML = H.header({ title: 'Method', sub: 'Lifecycle, steps and taxonomy.', level: 1 }) +
+    if (storyView) { storyView.destroy(); storyView = null; }
+    const body = { story: () => '<div id="mt-story"></div>', lifecycle, steps: stepsView, taxonomy: taxView }[S.tab]();
+    main.innerHTML = H.header({ title: 'Method', sub: 'The story of the stages, then lifecycle, steps and taxonomy.', level: 1 }) +
       `<div class="mt-tabs"><div class="seg" role="tablist" aria-label="Method view">${TABS.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-pressed="${k === S.tab}">${l}</button>`).join('')}</div></div>` + body;
     const q = main.querySelector('#mt-q');
     if (q) q.oninput = () => { const pos = q.selectionStart; H.hash.set({ q: q.value || null }); readHash(); render(); const n = main.querySelector('#mt-q'); n.focus(); n.setSelectionRange(pos, pos); };
     const target = S.tab === 'taxonomy' && S.cat ? document.getElementById(S.cat) : null;
     if (target) target.scrollIntoView({ block: 'center' });
+    if (S.tab === 'story') mountStory();
   }
   main.addEventListener('click', e => {
     const a = e.target.closest('[data-open],[data-tab],[data-f],[data-node],[data-arc],[data-seq],[data-clear],[data-tab-go],[data-sstage],[data-tax]');
@@ -325,7 +436,7 @@ HUB.load(['shell', 'method']).then(d => {
     e.preventDefault();
     const D = a.dataset;
     if (D.open) return H.openDrawer(D.open);
-    if (D.tab) return go({ tab: D.tab === 'lifecycle' ? null : D.tab });
+    if (D.tab) return go(D.tab === 'story' ? Object.fromEntries([['tab', null], ...OLD_KEYS.map(k => [k, null])]) : { tab: D.tab });
     if (D.tabGo) return go({ tab: D.tabGo, sstage: D.stage, stage: null });
     if (D.sstage) return go({ sstage: D.sstage === S.sstage ? 'all' : D.sstage });
     if (D.tax) return go({ tab: 'taxonomy', tax: D.tax, v: D.v, cat: null });
@@ -339,8 +450,8 @@ HUB.load(['shell', 'method']).then(d => {
     }
     if (D.f === 'layer') return go({ layer: D.v === 'all' ? null : D.v });
     if (D.f === 'mode') return go({ mode: D.v === 'any' ? null : D.v });
-    if (D.f === 'cell') return go({ layer: D.layer === 'all' ? null : D.layer, mode: null, stage: D.stage, tab: null });
-    if (D.f === 'cell2') return go({ mode: D.mode, layer: null, stage: D.stage, tab: null });
+    if (D.f === 'cell') return go({ layer: D.layer === 'all' ? null : D.layer, mode: null, stage: D.stage, tab: 'lifecycle' });
+    if (D.f === 'cell2') return go({ mode: D.mode, layer: null, stage: D.stage, tab: 'lifecycle' });
     if (D.f === 'actor') return go({ actor: D.v === 'any' ? null : D.v });
     if (D.f === 'chk') return go({ chk: S.chk ? null : '1' });
     if (D.f === 'lim') return go({ lim: S.lim ? null : '1' });

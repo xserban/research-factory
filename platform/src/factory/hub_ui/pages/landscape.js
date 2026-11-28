@@ -92,6 +92,10 @@ HUB.load(['shell']).then(d => {
 .ls svg.gr.hot .ge.on{opacity:.95}.ls svg.gr.hot .gn.on{opacity:1}
 .ls svg.gr .gn:hover text{text-decoration:underline}
 .ls .empty{color:var(--mut);padding:10px 0;font-size:var(--t-s)}
+.ls .lst-tabs{margin:6px 0 14px}
+.ls .lst-list{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:8px;font-size:var(--t-s)}
+.ls .lst-list li{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:4px 12px;align-items:baseline}
+.ls .lst-list .d{font-family:var(--f-mono);color:var(--mut)}
 .ls td.q{max-width:520px}
 .ls .t td.r{white-space:nowrap}
 .ls .status{color:var(--mut);padding:18px 0}
@@ -137,6 +141,7 @@ HUB.load(['shell']).then(d => {
     const M = D.methods || {};
     let USES = null; /* landscape_uses, loaded on first detail view */
     const lens = { layer: D.lens.layer, ev: '', st: '' };
+    let tabFull = false, storyView = null;
     /* Scope (HS-02, HS-03, HS-11, HS-20): INS holds the indices of the papers in the date range; every count, matrix
        cell, graph line and quote row is recomputed over them. The server's aggregates (set-aside counts, agreement,
        the default-lens co-use list, candidates, earliest, the loaded-set note) cannot be cut and carry the label. */
@@ -188,9 +193,12 @@ HUB.load(['shell']).then(d => {
       lens.layer = l && layerOptions.includes(l) ? l : D.lens.layer;
       const e = h.get('ev'); lens.ev = e && D.evidence_levels.includes(e) ? e : '';
       const s = h.get('st'); lens.st = s && D.statuses.includes(s) ? s : '';
-      const a = h.get('a'); return a && catById.has(a) ? a : null;
+      const a = h.get('a'), open = a && catById.has(a) ? a : null;
+      /* The story is the front tab; an approach, a lens parameter or tab=full (any older link) opens the matrix and graph. */
+      tabFull = !!open || h.get('tab') === 'full' || h.has('layer') || h.has('ev') || h.has('st') || h.has('a');
+      return open;
     }
-    const hashParams = a => ({ layer: lens.layer === D.lens.layer ? '' : lens.layer, ev: lens.ev, st: lens.st, a: a || '' });
+    const hashParams = a => ({ layer: lens.layer === D.lens.layer ? '' : lens.layer, ev: lens.ev, st: lens.st, a: a || '', tab: !a && tabFull ? 'full' : '' });
     /* a lens change replaces the history entry; opening or leaving an approach adds one, so Back returns */
     function writeHash(a) { H.hash.set(hashParams(a)); }
     function hashFor(a) { const p = new URLSearchParams(); for (const [k, v] of Object.entries(hashParams(a))) if (v) p.set(k, v); return SCOPE.merge(p.toString(), SCOPE.current()); }
@@ -379,13 +387,120 @@ HUB.load(['shell']).then(d => {
         <h3 class="h3" style="margin-top:18px">Reported failing in one paper, supported in another <span class="meta">showing ${fmt(C.challenges.shown)} of ${fmt(C.challenges.total)}</span></h3>${chal}`;
     }
 
+    /* ---------- tabs and the story ---------- */
+    const CHK = window.HUB_CH;
+    const footHtml = () => `<p class="foot">${esc(D.sets.what)}: ${fmt(D.sets.works)} papers, ${fmt(D.sets.rows)} rows${WHOLE()}; ${esc(H.SETS_NOTE)} ${H.info('The Landscape counts papers read by the technique miners. That set can differ from the included papers; the Flow page lists every difference by id.', 'About these papers')}</p>`;
+    const tabBar = () => `<div class="gseg lst-tabs" role="group" aria-label="Landscape views" id="lsTabs">${[['story', 'The story'], ['full', 'Matrix and graph']].map(([k, t]) => `<button type="button" data-lt="${k}" aria-pressed="${(k === 'full') === tabFull}">${esc(t)}</button>`).join('')}</div>`;
+    function bindTabs() {
+      main.querySelectorAll('#lsTabs [data-lt]').forEach(b => b.onclick = () => {
+        /* the story drops the lens and approach; the full view keeps tab=full so a lens at its default still opens it */
+        H.hash.set(b.dataset.lt === 'full' ? { tab: 'full' } : { tab: null, layer: null, ev: null, st: null, a: null });
+        render();
+      });
+    }
+    const hrefFor = q => '#' + SCOPE.merge(q, SCOPE.current());
+
+    /* The story: chapters over the papers in scope (all layers, every evidence level and status). Counts come from the
+       compact rows and the scope; only the candidates are the server's whole-corpus list and carry the label. */
+    function storyChapters(rowsIn, N) {
+      const num = CHK.num, xofy = CHK.xofy, chs = [], draw = {}, add = c => { c.n = chs.length + 1; chs.push(c); };
+      const inScope = scopeOn() ? ' in scope' : '';
+      const byA = new Map(), byW = new Map();
+      for (const r of rowsIn) {
+        (byA.get(r[0]) || byA.set(r[0], new Set()).get(r[0])).add(r[1]);
+        (byW.get(r[1]) || byW.set(r[1], new Set()).get(r[1])).add(r[0]);
+      }
+      const used = [...byA].map(([ai, s]) => ({ c: CAT[ai], n: s.size })).sort((x, y) => y.n - x.n || x.c.name.localeCompare(y.c.name));
+      const infoOf = (k, label) => M[k] ? { info: H.info(M[k], label) } : {};
+      if (!used.length) return { chs, draw };
+      /* 1. how many approaches, papers per approach */
+      const SHOW = 12, shown = used.slice(0, SHOW);
+      add({ id: 'approaches', kicker: 'Approaches', title: 'How many approaches, and how widely used',
+        lead: `${xofy(used.length, CAT.length, 'approaches')} are used by at least one of the ${num(N)} papers${inScope}; the most used is ${used[0].c.name} (${num(used[0].n)} papers).`,
+        count: `${num(used.length)} approaches`, ...infoOf('matrix', 'About approaches'), link: { href: hrefFor('tab=full'), text: 'Open the matrix' },
+        body: CHK.hbars(shown.map(u => ({ label: u.c.name, value: u.n, of: N, tone: 'acc', href: hrefFor('a=' + encodeURIComponent(u.c.id)), note: stLabel(u.c.stage) })), { label: 'Papers per approach' + inScope, max: N, unit: 'papers' })
+          + `<p class="ch-cap">A paper counts once for each approach it uses, so the bars do not add up to ${num(N)}.${used.length > shown.length ? ` ${num(used.length - shown.length)} more approach${used.length - shown.length === 1 ? '' : 'es'} not shown; the matrix lists them all.` : ''}</p>` });
+      /* 2. what goes together: pairs of approaches sharing papers */
+      const pair = new Map();
+      for (const set of byW.values()) { const a = [...set].sort((x, y) => x - y); for (let i = 0; i < a.length; i++) for (let j = i + 1; j < a.length; j++) { const k = a[i] + ':' + a[j]; pair.set(k, (pair.get(k) || 0) + 1); } }
+      const minCo = D.default.min_co_works, pairs = [...pair].map(([k, w]) => { const [x, y] = k.split(':').map(Number); return { x: CAT[x], y: CAT[y], w }; }).filter(p => p.w >= minCo)
+        .sort((p, q) => q.w - p.w || (p.x.name + p.y.name).localeCompare(q.x.name + q.y.name));
+      if (pairs.length) {
+        const top = pairs.slice(0, 10);
+        add({ id: 'together', kicker: 'Used together', title: 'What goes together',
+          lead: `${num(pairs.length)} pair${pairs.length === 1 ? '' : 's'} of approaches appear in at least ${num(minCo)} papers each; the pair used together most often is ${top[0].x.name} with ${top[0].y.name} (${num(top[0].w)} papers).`,
+          count: `top ${num(top.length)} of ${num(pairs.length)}`, link: { href: hrefFor('tab=full'), text: 'Open the graph' },
+          body: CHK.hbars(top.map(p => ({ label: p.x.name + ' + ' + p.y.name, value: p.w, of: N, tone: 'acc', tip: `${p.x.name} with ${p.y.name}: ${num(p.w)} papers` })), { label: 'Papers using both approaches' + inScope, max: N, unit: 'papers' })
+            + '<p class="ch-cap">Used together shows that two approaches appear in the same paper, not that one builds on the other.</p>' });
+      }
+      /* 3. how they spread by stage (every stage of the catalogue, zeros kept) */
+      const per = new Map();
+      for (const r of rowsIn) { const st = CAT[r[0]].stage; const x = per.get(st) || per.set(st, { works: new Set(), ap: new Set() }).get(st); x.works.add(r[1]); x.ap.add(r[0]); }
+      const stl = stages.filter(st => CAT.some(c => c.stage === st));
+      if (stl.length) {
+        const rows = stl.map(st => { const x = per.get(st), tot = CAT.filter(c => c.stage === st).length; return { label: stLabel(st), value: x ? x.works.size : 0, of: N, tone: 'acc', note: `${num(x ? x.ap.size : 0)} of ${num(tot)} approaches used` }; });
+        const best = rows.slice().sort((a, b) => b.value - a.value)[0], reached = rows.filter(r => r.value > 0).length;
+        add({ id: 'stages', kicker: 'By stage', title: 'How the approaches spread across stages',
+          lead: `Papers use approaches at ${num(reached)} of ${num(rows.length)} stage${rows.length === 1 ? '' : 's'}; most work at ${best.label} (${xofy(best.value, N, 'papers')}).`,
+          count: `${num(rows.length)} stages`, ...infoOf('agreement', 'About stages'),
+          body: CHK.hbars(rows, { label: 'Papers per stage' + inScope, max: N, unit: 'papers' }) + '<p class="ch-cap">A paper counts at every stage where it uses an approach.</p>' });
+      }
+      /* 4. the earliest papers per approach (the earliest dated paper in scope; a date rule, not a claim of origin) */
+      const first = new Map();
+      for (const r of rowsIn) { const w = W[r[1]], d = w.published; if (!d) continue; const cur = first.get(r[0]); if (!cur || d < cur.d || (d === cur.d && w.id < W[cur.w].id)) first.set(r[0], { d, w: r[1] }); }
+      if (first.size) {
+        const list = [...first].map(([ai, f]) => ({ c: CAT[ai], ...f })).sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : a.c.name.localeCompare(b.c.name));
+        const yr = {}; list.forEach(f => { const y = f.d.slice(0, 4); yr[y] = (yr[y] || 0) + 1; });
+        const ys = Object.keys(yr).sort(), y0 = +ys[0], y1 = +ys[ys.length - 1];
+        const cats = y1 - y0 < 60 ? Array.from({ length: y1 - y0 + 1 }, (_, i) => String(y0 + i)) : ys;
+        const f0 = list[0], undated = used.length - first.size;
+        add({ id: 'earliest', kicker: 'Earliest', title: 'The earliest papers per approach',
+          lead: `The earliest dated paper${inScope} is “${CHK.shortTitle(W[f0.w].title, 60)}” (${f0.d}), the first to use ${f0.c.name}; ${xofy(first.size, used.length, 'approaches')} have a dated paper.`,
+          count: `${num(first.size)} approaches`, ...infoOf('earliest', 'About the earliest paper'),
+          body: CHK.slot('earliest', 'Approaches by year of their earliest paper')
+            + `<ol class="lst-list">${list.slice(0, 8).map(f => `<li><span class="d">${esc(f.d)}</span><span>${aLink(f.c.id)} · ${paper(W[f.w].id, W[f.w].title)}</span></li>`).join('')}</ol>`
+            + `<p class="ch-cap">The earliest paper by date${scopeOn() ? ' among the papers in scope' : ''}; a date rule, not a claim of origin. ${list.length > 8 ? `The first 8 of ${num(list.length)} approaches are listed. ` : ''}${undated ? `${num(undated)} approach${undated === 1 ? ' has' : 'es have'} no dated paper.` : ''}</p>` });
+        draw.earliest = w => CHK.columns({ width: w, label: 'Approaches by year of their earliest paper', unit: 'approaches', cats: cats.map(y => ({ label: y })), series: [{ key: 'n', label: 'Approaches first seen', tone: 'acc', values: cats.map(y => yr[y] || 0) }] });
+      }
+      /* 5. candidates to check: the server's ranked lists over the whole corpus (the scope cannot cut them) */
+      const C = D.candidates;
+      if (C) {
+        const g = C.gaps.reduce((a, l) => a + (l.total || 0), 0), gs = C.gaps.reduce((a, l) => a + (l.shown || 0), 0);
+        const rows = [{ label: 'Used at one stage, not found at another', value: g, shown: gs }, { label: 'Each used often, never together', value: C.combinations.total, shown: C.combinations.shown },
+          { label: 'Reported failing in one paper, supported in another', value: C.challenges.total, shown: C.challenges.shown }];
+        const tot = rows.reduce((a, r) => a + r.value, 0);
+        if (tot > 0) add({ id: 'candidates', kicker: 'Candidates', title: 'Candidates to check',
+          lead: `${num(tot)} candidate${tot === 1 ? '' : 's'} to check against the quotes; the longest list is “${rows.slice().sort((a, b) => b.value - a.value)[0].label.toLowerCase()}” (${num(rows.slice().sort((a, b) => b.value - a.value)[0].value)}).`,
+          count: `${num(tot)} candidates`, ...infoOf('candidates', 'About candidates'), link: { href: hrefFor('tab=full'), text: 'Open the candidates' },
+          body: CHK.hbars(rows.map(r => ({ label: r.label, value: r.value, tone: 'acc', note: `showing ${num(r.shown)}` })), { label: 'Candidates by kind', unit: 'candidates' })
+            + `<p class="ch-cap">${scopeOn() ? SCOPE.label('corpus') + ' ' : ''}${esc(C.label)}. Ranked by the server under the default lens (${esc(layerName(C.lens.layer))}, first reading); the scope does not change them.</p>` });
+      }
+      return { chs, draw };
+    }
+    function storyPage() {
+      applyScope();
+      const emptyScope = SRES.n === 0 && SRES.N > 0;
+      const rowsIn = R.filter(r => INS.has(r[1])), N = new Set(rowsIn.map(r => r[1])).size;
+      const { chs, draw } = emptyScope ? { chs: [], draw: {} } : storyChapters(rowsIn, N);
+      const none = emptyScope ? '' : `<p class="empty" id="lsNone">No chapter can be drawn yet: no paper has a technique reading in this corpus. The technique miners (first reading, pass A) fill this page; register one in the protocol and run it, and the chapters appear by themselves.</p>`;
+      main.innerHTML = H.header({ level: 1, kicker: esc(NOTICE_HEAD) + ' · ' + H.term('technique', 'techniques') + ' by stage', title: 'Landscape', infoHtml: M.page, sub: 'The story of the approaches, then the matrix and the graph.' }) + tabBar()
+        + '<div id="lscope"></div>' + (emptyScope ? emptyScopeHTML() : '') + notice()
+        + (chs.length ? `<div id="lsStory" aria-live="polite"><p class="meta">${CHK.num(chs.length)} chapter${chs.length === 1 ? '' : 's'}. Counts follow the scope bar; every layer and evidence level is included.</p>${CHK.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker })))}${chs.map(CHK.chapter).join('')}</div>` : none)
+        + footHtml();
+      SCOPE.renderLine(document.getElementById('lscope'), SRES, { onToggle: () => render() });
+      const el = document.getElementById('lsStory');
+      if (el) storyView = CHK.mount(el, { tip: H.tip, draw });
+      bindTabs(); bindPapers(main);
+    }
+
     /* ---------- overview page ---------- */
     let currentA = null;
     function overview() {
+      if (!tabFull) { storyPage(); return; }
       applyScope();
       const C = compute();
       const empty = !CAT.length, emptyScope = SRES.n === 0 && SRES.N > 0;
-      main.innerHTML = H.header({ level: 1, kicker: esc(NOTICE_HEAD) + ' · ' + H.term('technique', 'techniques') + ' by stage', title: 'Landscape', infoHtml: M.page })
+      main.innerHTML = H.header({ level: 1, kicker: esc(NOTICE_HEAD) + ' · ' + H.term('technique', 'techniques') + ' by stage', title: 'Landscape', infoHtml: M.page, sub: 'The story of the approaches, then the matrix and the graph.' }) + tabBar()
         + (empty ? '' : `<p class="lead">In ${lens.layer === 'all' ? 'all layers' : 'the ' + esc(layerName(lens.layer).toLowerCase()) + ' layer'}, <b>${fmt(C.all.size)}</b> papers use <b>${fmt(C.by.size)}</b> approaches across <b>${fmt(C.per.size)}</b> stages.</p>`)
         + '<div id="lscope"></div>' + (emptyScope ? emptyScopeHTML() : '')
         + notice() + (empty ? '<p class="empty">No technique readings are recorded yet. The landscape appears here once the technique miners have read papers.</p>' : lensBar()
@@ -395,9 +510,9 @@ HUB.load(['shell']).then(d => {
           <section class="sec">${H.header({ title: 'Used together', level: 2, sub: 'Core layer, the server’s default lens' })}${coUsedView()}</section>
           ${graphView(C)}
           <section class="sec">${H.header({ title: 'Candidates to check', level: 2, infoHtml: M.candidates })}${candidatesView()}</section>`)
-        + `<p class="foot">${esc(D.sets.what)}: ${fmt(D.sets.works)} papers, ${fmt(D.sets.rows)} rows${WHOLE()}; ${esc(H.SETS_NOTE)} ${H.info('The Landscape counts papers read by the technique miners. That set can differ from the included papers; the Flow page lists every difference by id.', 'About these papers')}</p>`;
+        + footHtml();
       SCOPE.renderLine(document.getElementById('lscope'), SRES, { onToggle: () => render() });
-      bindLens(overview); bindPapers(main); if (!empty) bindGraph(C);
+      bindTabs(); bindLens(overview); bindPapers(main); if (!empty) bindGraph(C);
     }
 
     /* ---------- one approach ---------- */
@@ -470,7 +585,7 @@ HUB.load(['shell']).then(d => {
     }
 
     /* ---------- routing and the palette ---------- */
-    function render() { currentA = readHash(); if (currentA) detail(currentA); else overview(); }
+    function render() { if (storyView) { storyView.destroy(); storyView = null; } currentA = readHash(); if (currentA) detail(currentA); else overview(); }
     function go(a) { const h = hashFor(a); window.scrollTo(0, 0); if (location.hash.slice(1) === h) render(); else location.hash = h; }
     window.addEventListener('hashchange', render);
     document.addEventListener('click', e => { if (e.target.closest('[data-scope-reset]')) SCOPE.reset(); });

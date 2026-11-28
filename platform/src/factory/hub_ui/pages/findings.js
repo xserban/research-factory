@@ -284,6 +284,83 @@ HUB.load(['shell', 'findings']).then(d => {
   }
   const leadWithLabel = () => leadText() + (scopeOn() && cards.some(c => c.available) ? WHOLE() : '');
 
+  /* ---------- the story: one chapter per finding card, then the cycle, openness and claims (HUB_CH kit) ---------- */
+  /* Counts that come from id lists (a card's papers and quotations, stage, release and claims cells) follow the scope
+     bar (HS-20); a card's share and value distribution have no per-work rows for the denominator, so with a scope they
+     keep the whole corpus and carry its label. Agreement is not on this page. */
+  const CHK = window.HUB_CH;
+  const ST = { tab: 'story' };
+  let storyView = null;
+  function readTab() {
+    const p = H.hash.get(), state = ['f', 'v', 'stage', 'tech'].some(k => p.get(k));
+    ST.tab = p.get('tab') === 'details' ? 'details' : p.get('tab') === 'story' ? 'story' : state ? 'details' : 'story';
+  }
+  const tabSeg = () => `<div class="seg" id="ftabs" role="group" aria-label="Findings view" style="margin:14px 0 0"><button type="button" data-tab="story" aria-pressed="${ST.tab === 'story'}">The story</button><button type="button" data-tab="details" aria-pressed="${ST.tab === 'details'}">All details</button></div>`;
+  function wireTabs() {
+    document.querySelectorAll('#ftabs [data-tab]').forEach(b => b.onclick = () => {
+      ST.tab = b.dataset.tab; closeList();
+      H.hash.set({ tab: ST.tab, f: null, v: null, stage: null, tech: null }); render();
+    });
+  }
+  const kebab = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  /* the bars of one card: its own distribution, or the series of the stage, claims and release data it is built on */
+  function cardRows(c) {
+    const on = scopeOn(), tot = (c.distribution || []).reduce((a, x) => a + x.n, 0);
+    if ((c.distribution || []).length) return { rows: c.distribution.map(x => ({ label: pretty(x.value), value: x.n, of: tot, tone: x.hit ? 'acc' : 'dim' })), whole: true, label: 'Papers by value' };
+    if (c.rule === 'least_automated_stage') return { rows: (cyc.stages || []).map(s => ({ label: s.label, value: s.automated, of: on ? undefined : s.of, tone: 'acc' })), whole: false, label: 'Papers that automate each stage' };
+    if (c.rule === 'most_varied_stage') return { rows: (cyc.stages || []).map(s => ({ label: s.label, value: s.techniques_used, tone: 'acc' })), whole: false, label: 'Techniques used, by stage', unit: 'techniques' };
+    if (c.rule === 'benchmark_validation') return { rows: (clm.columns || []).map(k => ({ label: k.label, value: (clm.column_totals || {})[k.key] || 0, of: clm.n, tone: 'acc' })), whole: false, label: 'Papers by strongest validation' };
+    if (c.rule === 'data_release') { const g = (opn.groups || [])[0], b = g ? g.data : null; return { rows: b ? b.segments.map(x => ({ label: x.label, value: x.n, of: b.n, tone: 'acc' })) : [], whole: false, label: 'Papers by data release status' }; }
+    return { rows: [{ label: 'Counted', value: c.numerator, of: c.denominator, tone: 'acc' }], whole: true, label: 'Papers counted' };
+  }
+  function renderStory() {
+    const host = document.getElementById('fstory'), num = CHK.num, xofy = CHK.xofy, chs = [], on = scopeOn();
+    const add = x => { x.n = chs.length + 1; chs.push(x); };
+    const goDetails = (c, text) => `<p class="ch-cap"><button type="button" class="chip" data-card="${esc(c.rule)}">${esc(text)}</button></p>`;
+    for (const c of cards.filter(x => x.available)) {
+      const orig = ORIG.cards.find(x => x.rule === c.rule) || c, inScope = c.ids.length, k = orig.ids.length, r = cardRows(c);
+      const evW = new Set((c.evidence || []).map(e => e.work)).size, say = sayText(c).replace(/[.\s]+$/, '');
+      const lead = on ? `${k > 0 ? xofy(inScope, k, 'of the papers behind this finding are in scope') : 'No paper behind this finding is in scope'}. Over the whole corpus: ${xofy(c.numerator, c.denominator, 'papers')}.`
+        : `${xofy(c.numerator, c.denominator, 'papers')} count towards this finding: ${say}.`;
+      add({ id: 'card-' + kebab(c.rule), kicker: c.title || pretty(c.rule), title: c.title || pretty(c.rule), lead, count: `${num(c.evidence.length)} quotation${c.evidence.length === 1 ? '' : 's'}`,
+        info: info(`<b>How this is computed</b>${esc(c.how)}<p>${esc(popText(c.population))}.</p>`, 'How this number is computed'),
+        body: CHK.hbars(r.rows, { label: r.label, unit: r.unit }) + (on && r.whole ? `<p class="ch-cap">${SCOPE.label('corpus')} The distribution counts every included paper.</p>` : '')
+          + `<p class="ch-cap">${c.evidence.length ? `Backed by ${num(c.evidence.length)} quotation${c.evidence.length === 1 ? '' : 's'} from ${num(evW)} paper${evW === 1 ? '' : 's'}${on ? ' in scope' : ''}.` : 'No quotation is recorded for the papers in scope.'}</p>` + goDetails(c, 'Show the papers and evidence') });
+    }
+    const stages = (cyc.stages || []).filter(s => s.of > 0);
+    if (stages.length) {
+      const best = stages.slice().sort((a, b) => b.automated - a.automated)[0];
+      add({ id: 'cycle', kicker: 'The research cycle', title: 'How far each stage is automated',
+        lead: `${on ? `${num(best.automated)} papers in scope automate ${best.label.toLowerCase()}, the most of any stage` : `${xofy(best.automated, best.of, 'papers')} automate ${best.label.toLowerCase()}, the most of any stage`}.`,
+        count: `${num(stages.length)} stages`, info: info(stagesInfo, 'About the research cycle'),
+        body: CHK.hbars(stages.map(s => ({ label: s.label, value: s.automated, of: on ? undefined : s.of, tone: 'acc' })), { label: 'Papers that automate each stage' }) });
+    }
+    const all = (opn.groups || []).find(g => g.key === 'all');
+    if (all && all.n > 0) {
+      const part = (b, label) => b.n ? CHK.hbars(b.segments.map(x => ({ label: x.label, value: x.n, of: b.n, tone: 'acc' })), { label }) : '';
+      add({ id: 'openness', kicker: 'Openness', title: 'Whether code and data are released',
+        lead: `${num(all.n)} paper${all.n === 1 ? '' : 's'}${on ? ' in scope' : ''} have a release record; ${all.code.n ? `${xofy(all.code.n, all.n, 'say something about code')}` : 'none says anything about code'}.`,
+        count: `${num(all.n)} papers`, info: info(`<b>Openness</b>${esc(F.methods.openness || '')}`, 'About openness'),
+        body: part(all.code, 'Papers by code release status') + part(all.data, 'Papers by data release status') });
+    }
+    const crow = (clm.rows || []).filter(x => x.n > 0);
+    if (crow.length && clm.n > 0) {
+      const top = crow[0], cols = (clm.columns || []).map(k => ({ label: k.label, value: (clm.column_totals || {})[k.key] || 0 })).filter(x => x.value > 0);
+      add({ id: 'claims', kicker: 'Claims and validation', title: 'What papers claim, and how they test it',
+        lead: `${num(clm.n)} paper${clm.n === 1 ? '' : 's'}${on ? ' in scope' : ''} have both a claim and a validation level; the most common claim is ${top.label.toLowerCase()} (${xofy(top.n, clm.n, 'papers')}).`,
+        count: `${num(crow.length)} claim types`, info: info(`<b>Claims and validation</b>${esc(F.methods.claims || '')}`, 'About claims'),
+        body: CHK.hbars(crow.map(x => ({ label: x.label, value: x.n, of: clm.n, tone: 'acc' })), { label: 'Papers by claimed contribution' })
+          + (cols.length ? CHK.hbars(cols.map(x => ({ label: x.label, value: x.value, of: clm.n, tone: 'inc' })), { label: 'Papers by strongest validation' }) : '') });
+    }
+    host.innerHTML = `<p class="meta">${num(chs.length)} chapter${chs.length === 1 ? '' : 's'}${on ? '. Paper counts follow the scope bar; shares and distributions over all included papers say so' : ''}.</p>`
+      + (chs.length ? CHK.nav(chs.map(x => ({ id: x.id, n: x.n, label: CHK.shortTitle(x.kicker, 18) }))) + chs.map(CHK.chapter).join('') : '<p class="meta">Findings appear here once papers have been coded.</p>');
+    storyView = CHK.mount(host, { tip: H.tip });
+    host.addEventListener('click', e => {
+      const b = e.target.closest('[data-card]'); if (!b) return;
+      ST.tab = 'details'; H.hash.set({ tab: 'details', f: b.dataset.card, v: 'papers' }); render();
+    });
+  }
+
   /* ---------- render ---------- */
   let TOP = 1;
   const stagesInfo = `<b>What it shows</b>The seven stages of a research project, and how far the systems in this review automate each.<p><span class=k>How to read it.</span> Colour is the share of papers that do the stage on their own, from pale (few) to strong (many). Select a stage for the techniques used in it.</p><p><span class=k>How it’s computed.</span> ${esc(F.methods.cycle || '')}</p>`;
@@ -299,11 +376,19 @@ HUB.load(['shell', 'findings']).then(d => {
   };
 
   function render() {
+    if (storyView) { storyView.destroy(); storyView = null; }
     deriveScoped();
     if (SRES.n === 0 && SRES.N > 0) {
       main.innerHTML = `<div class="fp">${header({ level: 1, title: 'Findings', infoHtml: '' })}<div id="fscope"></div>${emptyScopeHTML()}</div>`;
       SCOPE.renderLine(document.getElementById('fscope'), SRES, { onToggle: () => render() });
       return;
+    }
+    if (ST.tab === 'story') {
+      main.innerHTML = `<div class="fp">${header({ level: 1, title: 'Findings', infoHtml: `<b>What it shows</b>What the review has found so far, told as chapters: one for each finding, then the research cycle, openness, and claims against validation.<p><span class=k>How it’s computed.</span> ${esc(F.methods.cards || '')}</p>` })}
+      ${tabSeg()}<div id="fscope" style="margin-top:10px"></div><div id="fstory"></div>
+      <footer class="foot">Papers, counts and sets ${info(H.SETS_NOTE, 'About the paper counts')}</footer></div>`;
+      SCOPE.renderLine(document.getElementById('fscope'), SRES, { onToggle: () => render() });
+      wireTabs(); renderStory(); return;
     }
     M = new Map(cards.map(c => [c.rule, model(c)]));
     const on = scopeOn();
@@ -311,7 +396,7 @@ HUB.load(['shell', 'findings']).then(d => {
     const stages = cyc.stages || [];
     main.innerHTML = `<div class="fp">
     ${header({ level: 1, title: 'Findings', infoHtml: `<b>What it shows</b>What the review has found so far, as plain statements.<p><span class=k>How to read it.</span> Each card gives one number, the papers behind it, and quotations from those papers.</p><p><span class=k>How it’s computed.</span> ${esc(F.methods.cards || '')}</p>` })}
-    <div id="fscope"></div>
+    ${tabSeg()}<div id="fscope" style="margin-top:10px"></div>
     <p class="lead">${leadWithLabel()}</p>
     <p class="meta">${fmt((F.population || {}).included || 0)} ${term('included', 'included papers')}${WHOLE()}, as of ${esc((d.shell.generated || '').slice(0, 10))}</p>
     <div class="fgrid" id="fg">${cards.map(cardHtml).join('')}</div>
@@ -341,7 +426,7 @@ HUB.load(['shell', 'findings']).then(d => {
 
     <footer class="foot">Papers, counts and sets ${info(H.SETS_NOTE, 'About the paper counts')}</footer></div>`;
     SCOPE.renderLine(document.getElementById('fscope'), SRES, { onToggle: () => render() });
-    wireCards(); drawOpen(); drawMx(); wireStages(); applyHash();
+    wireTabs(); wireCards(); drawOpen(); drawMx(); wireStages(); applyHash();
   }
 
   function wireCards() {
@@ -411,7 +496,7 @@ HUB.load(['shell', 'findings']).then(d => {
     const p = H.hash.get(), f = p.get('f'), c = f && cardBy(f);
     if (c && c.available) { const m = M.get(f); openList({ fid: f, title: sayText(c), titleHtml: sayHtml(c), ...m.list }, p.get('v') === 'evidence' ? 'evidence' : 'papers'); }
   }
-  render();
+  readTab(); render();
   window.addEventListener('hashchange', drawStage);
   document.addEventListener('click', e => { if (e.target.closest('[data-scope-reset]')) SCOPE.reset(); });
   SCOPE.onChange(() => render());

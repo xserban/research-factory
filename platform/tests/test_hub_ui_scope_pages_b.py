@@ -108,8 +108,8 @@ def test_findings_counts_follow_the_scope_and_shares_are_labelled(
 ) -> None:
     ui, payload = findings_hub
     n, k = len(W), len(F_IN)
-    whole = run_chromium(f"file://{ui}/findings.html", tmp_path)
-    scoped = run_chromium(f"file://{ui}/findings.html#scope.from={FCUT}", tmp_path)
+    whole = run_chromium(f"file://{ui}/findings.html#tab=details", tmp_path)
+    scoped = run_chromium(f"file://{ui}/findings.html#tab=details&scope.from={FCUT}", tmp_path)
     assert _line(whole, "fscope").startswith(f"{n} of {n} papers in scope")
     assert _line(scoped, "fscope").startswith(f"{k} of {n} papers in scope")
     card = next(c for c in payload["cards"] if c["rule"] == "no_human")
@@ -193,8 +193,8 @@ def test_landscape_counts_follow_the_scope_and_server_aggregates_are_labelled(
     n = len(payload["works"])
     k = sum(1 for w in payload["works"] if w["published"] and w["published"][:7] >= LAND_CUT)
     assert 0 < k < n
-    whole = run_chromium(f"file://{ui}/landscape.html", tmp_path)
-    scoped = run_chromium(f"file://{ui}/landscape.html#scope.from={LAND_CUT}", tmp_path)
+    whole = run_chromium(f"file://{ui}/landscape.html#tab=full", tmp_path)
+    scoped = run_chromium(f"file://{ui}/landscape.html#tab=full&scope.from={LAND_CUT}", tmp_path)
     assert _line(whole, "lscope").startswith(f"{n} of {n} papers in scope")
     assert _line(scoped, "lscope").startswith(f"{k} of {n} papers in scope")
     assert _lead(whole) == _in_core(payload, None)
@@ -210,7 +210,7 @@ def test_landscape_empty_scope_shows_the_empty_state_and_zero(
     landscape_hub: tuple[Path, dict[str, Any]], tmp_path: Path
 ) -> None:
     ui, payload = landscape_hub
-    dom = run_chromium(f"file://{ui}/landscape.html#scope.from=2999-01", tmp_path)
+    dom = run_chromium(f"file://{ui}/landscape.html#tab=full&scope.from=2999-01", tmp_path)
     assert _line(dom, "lscope").startswith(f"0 of {len(payload['works'])} papers in scope")
     assert 'id="lsempty"' in dom and "No paper falls in this scope" in dom
     assert "data-scope-reset" in dom
