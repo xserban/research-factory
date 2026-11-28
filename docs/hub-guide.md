@@ -224,7 +224,7 @@ name passed to `tone()`, so a theme change needs no redraw; the plots start at z
 IntersectionObserver and only changes opacity and transform (never `display` or `visibility`), a focus inside a
 chapter reveals it, `prefers-reduced-motion` and print show everything at once; the chapter jump pills are
 buttons (the URL hash belongs to the page's own state). A chapter whose data the payload lacks is left out.
-Used by `pipeline` and `flow` (the default "The story" tab; the earlier tabs are unchanged). Styles: the
+Used by `pipeline`, `flow` and `leaderboard` (the default "The story" tab; the earlier tabs are unchanged; the leaderboard keeps its plot helpers for non-integer values local). Styles: the
 "chapter kit" section of `kit.css`; tests: `test_hub_ui_chapters.py` (pure helpers, Node) and
 `test_hub_ui_chapters_pages.py` (built pages).
 
