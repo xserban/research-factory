@@ -6,6 +6,8 @@ Invariants:
 - Every money and token figure comes from `run_costs` (`cost_report`, `runs_with_logs`,
   `token_growth`) or `budgets.budget_status`; this module only groups, sums by day and
   restructures them. Costs are the API-equivalent price the CLI reports, never a bill.
+- Token totals (input and output) are sums of the runs' own counts, per run and per group; the
+  cost over time is also given per miner.
 - Events per model come from the ledger and are labelled as events, not cost.
 - Run files are listed from `site_runs.run_groups`; they are not events. At most `FILE_CAP`
   files per group are listed (the group's file count is exact).
@@ -92,7 +94,17 @@ def _day(started_at: str) -> str:
     return started_at[:10]
 
 
-def _group_row(g: Any) -> dict[str, Any]:
+def _group_tokens(rows: list[RunCost]) -> dict[tuple[str, str | None, str], tuple[int, int]]:
+    """Total input and output tokens of the runs of each (stage, miner, model) group."""
+    acc: dict[tuple[str, str | None, str], list[int]] = defaultdict(lambda: [0, 0])
+    for r in rows:
+        t = acc[(r.stage, r.miner, r.model)]
+        t[0] += r.input_tokens
+        t[1] += r.output_tokens
+    return {k: (v[0], v[1]) for k, v in acc.items()}
+
+
+def _group_row(g: Any, tokens: tuple[int, int] = (0, 0)) -> dict[str, Any]:
     return {
         "stage": g.stage,
         "miner": g.miner,
@@ -105,18 +117,23 @@ def _group_row(g: Any) -> dict[str, Any]:
         "median_turns": g.median_turns,
         "median_duration_s": None if g.median_duration_ms is None else g.median_duration_ms / 1000,
         "per_unit": dict(g.tokens_per_unit),
+        "input_tokens": tokens[0],
+        "output_tokens": tokens[1],
     }
 
 
 def over_time(runs: list[RunCost]) -> dict[str, Any]:
-    """Reported cost per UTC day, by stage and by model; days ascending, series aligned to them."""
+    """Reported cost per UTC day, by stage, by model and by miner (runs of a mining stage only);
+    days ascending, series aligned to them."""
     priced = [r for r in runs if r.cost_usd is not None]
     days = sorted({_day(r.started_at) for r in priced})
     out: dict[str, Any] = {"days": days}
-    for key, label in (("by_stage", "stage"), ("by_model", "model")):
+    for key, label in (("by_stage", "stage"), ("by_model", "model"), ("by_miner", "miner")):
         acc: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
         for r in priced:
-            acc[getattr(r, label)][_day(r.started_at)] += r.cost_usd or 0.0
+            name = getattr(r, label)
+            if name is not None:
+                acc[name][_day(r.started_at)] += r.cost_usd or 0.0
         out[key] = {name: [per.get(d, 0.0) for d in days] for name, per in sorted(acc.items())}
     return out
 
@@ -134,6 +151,8 @@ def _runs(rows: list[RunCost]) -> list[dict[str, Any]]:
             "outcome": r.outcome,
             "complete": r.complete,
             "turns": r.turns,
+            "input_tokens": r.input_tokens,
+            "output_tokens": r.output_tokens,
         }
         for r in rows
     ]
@@ -222,6 +241,7 @@ def build(ctx: HubContext) -> dict[str, Any]:
     pairs = runs_with_logs(ctx.project)
     report = cost_report(ctx.project, runs=pairs)
     rows = [c for c, _ in pairs]
+    tokens = _group_tokens(rows)
     stages = sorted({g.stage for g in report.groups})
     growth = {
         stage: [
@@ -234,7 +254,9 @@ def build(ctx: HubContext) -> dict[str, Any]:
         "ready": True,
         "methods": dict(METHODS),
         "summary": _report_head(report),
-        "groups": [_group_row(g) for g in report.groups],
+        "groups": [
+            _group_row(g, tokens.get((g.stage, g.miner, g.model), (0, 0))) for g in report.groups
+        ],
         "runs": _runs(rows),
         "over_time": over_time(rows),
         "growth": {k: v for k, v in growth.items() if v},

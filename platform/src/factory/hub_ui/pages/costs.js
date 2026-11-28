@@ -215,8 +215,8 @@ HUB.load(['shell', 'costs']).then(d => {
   }
 
   /* ---------- the story tab (HUB_CH kit): runs over time, cost and tokens per miner, model and pass, the dearest runs, cost per included paper ----------
-     Whole pass: this page has no scope bar. Missing from the payload (not added here): tokens in total per run or group (only per unit),
-     the pass of a run (the stage is the nearest), the cost over time of a single miner, the outcome of the work a run bought. */
+     Whole pass: this page has no scope bar. Token totals per run and group and the cost per miner over time come from the payload.
+     Missing from the payload (not added here): the pass of a run (the stage is the nearest), the outcome of the work a run bought. */
   let storyView = null, storyDraw = {};
   const TONES = ['acc', 'inc', 'l-core', 'l-benchmark', 'l-applied', 'l-adjacent', 'exc', 'l-background'];
   /* Bars from zero for money: same markup and classes as the kit's hbars, which prints whole numbers only. */
@@ -239,8 +239,9 @@ HUB.load(['shell', 'costs']).then(d => {
     const m = new Map();
     GROUPS.forEach(g => {
       const k = keyFn(g); if (!k) return;
-      const e = m.get(k) || { key: k, cost: null, runs: 0, units: 0, tok: {} };
+      const e = m.get(k) || { key: k, cost: null, runs: 0, units: 0, tok: {}, tin: null, tout: null };
       if (g.cost != null) e.cost = (e.cost || 0) + g.cost;
+      if (typeof g.input_tokens === 'number') { e.tin = (e.tin || 0) + g.input_tokens; e.tout = (e.tout || 0) + (g.output_tokens || 0); }
       e.runs += g.runs; e.units += g.units;
       KINDS.forEach(([kd]) => { const v = g.per_unit && g.per_unit[kd]; if (v != null && g.units > 0) { const t = e.tok[kd] || { s: 0, u: 0 }; t.s += v * g.units; t.u += g.units; e.tok[kd] = t; } });
       m.set(k, e);
@@ -273,15 +274,31 @@ HUB.load(['shell', 'costs']).then(d => {
       const tokRows = k => rows.filter(e => e.tok[k]).sort((a, b) => b.cost - a.cost || (a.key < b.key ? -1 : 1)).slice(0, 12)
         .map(e => ({ label: e.key, value: e.tok[k].s / e.tok[k].u, tone: 'l-adjacent', note: `${num(e.units)} units` }));
       const tin = tokRows('input'), tout = tokRows('output');
+      const totRows = k => rows.filter(e => e[k] > 0).sort((a, b) => b[k] - a[k] || (a.key < b.key ? -1 : 1)).slice(0, 12).map(e => ({ label: e.key, value: e[k], tone: 'l-adjacent', note: `${num(e.runs)} runs` }));
+      const tinT = totRows('tin'), toutT = totRows('tout');
       add({ id, kicker, title,
         lead: `${top.key} cost the most: ${usd(top.cost)}${of ? ` of ${usd(of)} reported (${CH.pctText(top.cost, of)})` : ''}. ${num(priced.length)} ${what} reported a cost.`,
         count: `${usd(sumC)} over ${num(priced.length)} ${what}`, info: inf(M.groups),
         body: mbars(priced.slice(0, 12).map((e, i) => ({ label: e.key, value: e.cost, of, tone: TONES[i % TONES.length], note: `${num(e.runs)} runs` })), `Reported cost, by ${title.toLowerCase()}`, usd)
           + (tin.length ? `<p class="ch-sub">Input tokens per unit</p>` + CH.hbars(tin, { label: `Input tokens per unit, by ${title.toLowerCase()}`, unit: 'tokens' }) : '')
           + (tout.length ? `<p class="ch-sub">Output tokens per unit</p>` + CH.hbars(tout, { label: `Output tokens per unit, by ${title.toLowerCase()}`, unit: 'tokens' }) : '')
-          + `<p class="ch-cap">Tokens per unit are the groups' figures averaged by units served; the payload has no token totals.</p>` });
+          + (tinT.length ? `<p class="ch-sub">Input tokens in total</p>` + CH.hbars(tinT, { label: `Input tokens in total, by ${title.toLowerCase()}`, unit: 'tokens' }) : '')
+          + (toutT.length ? `<p class="ch-sub">Output tokens in total</p>` + CH.hbars(toutT, { label: `Output tokens in total, by ${title.toLowerCase()}`, unit: 'tokens' }) : '')
+          + `<p class="ch-cap">Tokens per unit are the groups' figures averaged by units served; the totals are the sums of the runs' own counts.</p>` });
     };
     entity('miner', 'Who', 'Miner', gather(g => g.miner), 'miners');
+    /* the cost of each miner over time, in US cents so the axis ticks stay whole numbers */
+    const byMiner = OT.by_miner || {}, mnames = Object.keys(byMiner).filter(k => byMiner[k].some(v => v > 0)).sort();
+    if (mnames.length && OT.days.length) {
+      const series = mnames.map((k, i) => ({ key: k, label: k, tone: TONES[i % TONES.length], values: byMiner[k].map(v => v * 100) }));
+      const sums = mnames.map(k => byMiner[k].reduce((a, b) => a + b, 0)), topI = sums.indexOf(Math.max(...sums));
+      storyDraw.minertime = w => CH.columns({ width: w, label: 'Reported cost per day, by miner', unit: 'US cents', cats: OT.days.map(d => ({ label: hist(d), long: d })), series });
+      add({ id: 'minertime', kicker: 'Miners over time', title: 'Cost of each miner, day by day',
+        lead: `${num(mnames.length)} ${mnames.length === 1 ? 'miner' : 'miners'} reported a cost over ${num(OT.days.length)} ${OT.days.length === 1 ? 'day' : 'days'}; ${mnames[topI]} cost the most, ${usd(sums[topI])}.`,
+        count: `${num(mnames.length)} miners`, info: inf(M.over_time),
+        body: CH.slot('minertime', 'Reported cost per day, by miner') + CH.legend(series.map(s => ({ label: s.label, tone: s.tone })))
+          + `<p class="ch-cap">The columns are in US cents (the cost of the runs that reported one, by the day the run started).</p>` });
+    }
     entity('model', 'With what', 'Model', gather(g => g.model), 'models');
     entity('pass', 'Which step', 'Pass', gather(g => g.stage), 'passes');
 

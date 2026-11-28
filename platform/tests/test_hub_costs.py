@@ -54,7 +54,7 @@ def test_over_time_sums_per_day_and_aligns_series() -> None:
 
 
 def test_over_time_is_empty_without_priced_runs() -> None:
-    assert hc.over_time([]) == {"days": [], "by_stage": {}, "by_model": {}}
+    assert hc.over_time([]) == {"days": [], "by_stage": {}, "by_model": {}, "by_miner": {}}
 
 
 def test_build_on_a_project_without_runs(world: Project) -> None:  # noqa: F811
@@ -91,3 +91,38 @@ def test_ops_listing_is_capped_but_counts_are_exact(world: Project) -> None:  # 
         (ops / f"big-{i:04d}.txt").write_text("x", encoding="utf-8")
     group = hc.build(hb.HubContext(world))["ops"]["groups"][0]
     assert group["files"] == hc.FILE_CAP + 3 and len(group["listed"]) == hc.FILE_CAP
+
+
+def _miner_run(
+    run_id: str, miner: str | None, day: str, cost: float | None, tin: int, tout: int
+) -> RunCost:
+    return run(run_id, "mine:x" if miner else "screen", "m1", f"{day}T10:00:00Z", cost).model_copy(
+        update={"miner": miner, "input_tokens": tin, "output_tokens": tout}
+    )
+
+
+def test_over_time_has_cost_per_miner_aligned_to_the_days() -> None:
+    rows = [
+        _miner_run("run_aaaaaaaa", "m-a", "2026-11-01", 1.0, 1, 1),
+        _miner_run("run_bbbbbbbb", "m-a", "2026-11-03", 2.0, 1, 1),
+        _miner_run("run_cccccccc", "m-b", "2026-11-03", 4.0, 1, 1),
+        _miner_run("run_dddddddd", None, "2026-11-03", 8.0, 1, 1),  # no miner: left out
+        _miner_run("run_eeeeeeee", "m-b", "2026-11-05", None, 1, 1),  # unpriced: left out
+    ]
+    out = hc.over_time(rows)
+    assert out["days"] == ["2026-11-01", "2026-11-03"]
+    assert out["by_miner"] == {"m-a": [1.0, 2.0], "m-b": [0.0, 4.0]}
+
+
+def test_runs_and_groups_carry_total_input_and_output_tokens() -> None:
+    rows = [
+        _miner_run("run_aaaaaaaa", "m-a", "2026-11-01", 1.0, 100, 10),
+        _miner_run("run_bbbbbbbb", "m-a", "2026-11-02", 2.0, 300, 30),
+        _miner_run("run_cccccccc", None, "2026-11-02", 2.0, 5, 1),
+    ]
+    out = hc._runs(rows)
+    assert [(r["input_tokens"], r["output_tokens"]) for r in out] == [(100, 10), (300, 30), (5, 1)]
+    totals = hc._group_tokens(rows)
+    assert totals[("mine:x", "m-a", "m1")] == (400, 40)
+    assert totals[("screen", None, "m1")] == (5, 1)
+    assert sum(t[0] for t in totals.values()) == sum(r["input_tokens"] for r in out)
