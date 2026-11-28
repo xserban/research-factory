@@ -228,6 +228,7 @@ AUTOMATIC_STEP: Final = "automatic"
 PendingUnits = Callable[[Project, str], dict[str, int]]
 GateClosed = Callable[[Project, str, str], bool]
 Escalate = Callable[[Project, str, str], None]
+Reconcile = Callable[[Project], list[str]]
 
 
 def _refuse(field: str, reason: str) -> FactoryValidationError:
@@ -852,13 +853,17 @@ def advance(
     gate_closed: GateClosed | None = None,
     escalate: Escalate | None = None,
     automatic: Automatic | None = None,
+    reconcile: Reconcile | None = None,
 ) -> ConductorStatus:
     """Take the open conductor run one step further and return its status. First closes the
-    conductor's own open run when the runner has recorded its outcome; then decides from the log
+    conductor's own open run when the runner has recorded its outcome. A run with no recorded
+    outcome is reconciled first (`runner.finish_lost`): a run started by an earlier CLI process
+    has no watcher left to record its end, so without this a finished process would keep the step
+    open while the time budget runs. Then decides from the log
     (stop rules before anything is started) and starts at most one role run. `retry` lets a failed
-    or lost role run be started again, as a new run in a new session. The five callables are the
-    seams of the tests (a fake runner; `escalate` is a hook a caller may add, none by default); the
-    defaults are the runner and
+    or lost role run be started again, as a new run in a new session. The six callables are the
+    seams of the tests (a fake runner; `escalate` is a hook a caller may add, none by default;
+    `reconcile` stands for `runner.finish_lost`); the defaults are the runner and
     `default_automatic` for the deterministic step after `acquire` (run here, once, as the system:
     an exception is a failed step and pauses the conductor)."""
     trail = _load(project)
@@ -872,6 +877,8 @@ def advance(
     if open_run is not None:
         assert open_run.run_id is not None
         outcome = runner.run_outcome(project, open_run.run_id)
+        if outcome is None and (reconcile or runner.finish_lost)(project):
+            outcome = runner.run_outcome(project, open_run.run_id)
         if outcome is not None:
             queue = open_run.role == "proposer" and open_run.stage_id in _QUEUE_UNITS
             _write(
@@ -907,6 +914,7 @@ def advance(
         return advance(
             project, retry=retry, start_run=start_run, pending=pending,
             gate_closed=gate_closed, escalate=escalate, automatic=automatic,
+            reconcile=reconcile,
         )  # fmt: skip
     if decision.kind == "automatic":
         assert decision.step is not None and decision.stage_id is not None
@@ -944,6 +952,7 @@ def advance(
             return advance(
                 project, retry=retry, start_run=start_run, pending=pending,
                 gate_closed=gate_closed, escalate=escalate, automatic=automatic,
+                reconcile=reconcile,
             )  # fmt: skip
         decision = _Decision(
             "pause", decision.step, decision.stage_id, "automatic", "failed-run",
