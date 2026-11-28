@@ -10,19 +10,35 @@ Invariants:
   more per source than `queries_per_source`).
 - The reviewer of record is the human who created the project (the actor of `project.created`),
   never the agent that calls the tool.
-- The protocol is recorded as a draft (`ready` false): readiness stays a human's act.
+- At a tier whose protocol gates do not bind the conductor (`conductor.TIER_UNBOUND_GATES`: brief
+  and deep, run without a person), the protocol is recorded ready, so screening can start (R-16);
+  a later call is an amendment of the ready protocol with a reason naming the review findings it
+  answers and an effect per changed criterion (`protocol.amend_protocol`; `semantic` is computed,
+  never typed). At other tiers it is recorded as a draft: readiness stays a human's act.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from factory.errors import FactoryValidationError, ValidationIssue
 from factory.events.envelope import Actor
 from factory.events.reader import read_typed
-from factory.model.protocol import Criterion, PlannedQuery
+from factory.model.protocol import (
+    ChangeKind,
+    Criterion,
+    CriterionEffect,
+    PlannedQuery,
+    ProtocolStatus,
+)
 from factory.services.context import Project
-from factory.services.protocol import ProtocolResult, record_protocol
+from factory.services.protocol import (
+    ProtocolResult,
+    amend_protocol,
+    current_protocol,
+    record_protocol,
+)
+from factory.services.protocol_rules import criterion_changes, other_changes
 from factory.services.question import current_question
 
 
@@ -42,7 +58,11 @@ def record_from_template(
     actor: Actor,
     criteria: Sequence[Criterion],
     queries: Sequence[PlannedQuery],
+    *,
+    reason: str = "",
+    effects: Mapping[str, CriterionEffect] | None = None,
 ) -> ProtocolResult:
+    from factory.services.conductor import TIER_UNBOUND_GATES
     from factory.services.project import project_levels
     from factory.tiers.plans import PLANS
 
@@ -61,4 +81,30 @@ def record_from_template(
         )
     except ValueError as exc:
         raise _refuse("queries", str(exc)) from exc
-    return record_protocol(project, actor, spec, ready=False)
+    if tier.value not in TIER_UNBOUND_GATES:
+        return record_protocol(project, actor, spec, ready=False)
+    current = current_protocol(project)
+    if current is None or current.status is not ProtocolStatus.READY:
+        return record_protocol(project, actor, spec, ready=True)
+    if current.spec == spec:
+        return ProtocolResult(
+            protocol_id=current.protocol_id, status=current.status, created=False, gaps=[]
+        )
+    if not reason.strip():
+        raise _refuse(
+            "reason",
+            "the protocol is ready: a change is an amendment; name the findings it answers",
+        )
+    declared = dict(effects or {})
+    changes = criterion_changes(current.spec, spec)
+    semantic = bool(
+        other_changes(current.spec, spec)
+        or any(kind is not ChangeKind.CHANGED for _, kind in changes)
+        or any(declared.get(cid) is not CriterionEffect.CLARIFIED for cid, _ in changes)
+    )
+    result = amend_protocol(
+        project, actor, spec, reason=reason, semantic=semantic, effects=declared
+    )
+    return ProtocolResult(
+        protocol_id=result.to_version, status=ProtocolStatus.READY, created=True, gaps=[]
+    )

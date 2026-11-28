@@ -43,6 +43,7 @@ PauseReason = Literal[
     "refused",
     "review-disputed",
     "review-missing",
+    "blocked",
 ]
 ReviewOutcome = Literal["accepted", "escaped"]
 ReviewEndReason = Literal["accepted", "max-rounds", "no-progress", "repeat"]

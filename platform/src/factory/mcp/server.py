@@ -1014,14 +1014,19 @@ def build_server(
         role: str,
         model: str,
         skill: str,
+        reason: str = "",
+        effects: dict[str, str] | None = None,
     ) -> dict[str, JsonValue]:
         """Record the protocol of the project's tier from its template: you give the criteria and
         the planned queries, the platform fills sources, screening, extraction schema and snowball
         plan, enforces the template's sources and queries per source, and names the project's
-        creator as reviewer of record. Recorded as a draft. Gaps are returned."""
+        creator as reviewer of record. At brief and deep (run without a person) it is recorded
+        ready so screening can start, and a later call is an amendment: give `reason` (the review
+        finding ids it answers) and `effects`, one of `loosened`, `tightened` or `clarified` per
+        changed criterion id. At other tiers it is recorded as a draft. Gaps are returned."""
 
         def record() -> JsonValue:
-            from factory.model.protocol import Criterion, PlannedQuery
+            from factory.model.protocol import Criterion, CriterionEffect, PlannedQuery
             from factory.services import tier_protocol
 
             opened = open_project(settings, project, session=session, clock=clock)
@@ -1032,8 +1037,14 @@ def build_server(
             parsed_queries = [
                 parse_input(PlannedQuery, q, f"queries.{i}") for i, q in enumerate(queries)
             ]
+            try:
+                declared = {k: CriterionEffect(v) for k, v in (effects or {}).items()}
+            except ValueError as exc:
+                raise FactoryValidationError(
+                    [ValidationIssue("effects", "loosened, tightened or clarified")]
+                ) from exc
             result = tier_protocol.record_from_template(
-                opened, actor, parsed_criteria, parsed_queries
+                opened, actor, parsed_criteria, parsed_queries, reason=reason, effects=declared
             )
             data = result.model_dump(mode="json")
             data["gaps"] = [

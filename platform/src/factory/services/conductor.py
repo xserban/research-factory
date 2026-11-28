@@ -313,12 +313,41 @@ def _more_to_run(project: Project, trail: _Trail, index: int, step: str) -> bool
     return 0 < last.pending < started.pending and not queue_cap_reached(project, step)
 
 
+def _blocked(trail: _Trail, index: int, step: str) -> bool:
+    """Whether a queue step is blocked: its proposer runs are all complete, none of them worked off
+    a unit, and units are still pending. (A run that makes no progress after an earlier one did is
+    a stopping rule, and the step is complete; one that never made any is refused work, as a
+    protocol that is not ready, and must not pass as done.)"""
+    if step not in _QUEUE_UNITS:
+        return False
+    started = {
+        e.payload.get("run_id"): ConductorStepStarted.model_validate(e.payload)
+        for e in trail.payloads("step_started")
+        if e.payload["step"] == index and e.payload["role"] == "proposer"
+    }
+    finished = [
+        ConductorStepFinished.model_validate(e.payload)
+        for e in trail.payloads("step_finished")
+        if e.payload["step"] == index and e.payload["role"] == "proposer"
+    ]
+    runs = [f for f in finished if f.run_id is not None and f.run_id in started]
+    if not runs or any(f.outcome != "complete" for f in runs):
+        return False
+    for f in runs:
+        before = started[f.run_id].pending
+        if before is None or f.pending is None or f.pending < before:
+            return False
+    return (runs[-1].pending or 0) > 0
+
+
 def _effective_closed(project: Project, trail: _Trail) -> set[tuple[int, str]]:
     """`_closed_roles`, minus the proposer of a queue step that must run again (`_more_to_run`),
     and adjusted for the round of a review loop (`_loop_open`)."""
     closed = _closed_roles(trail)
     for index, step in enumerate(trail.meta.steps):
-        if (index, "proposer") in closed and _more_to_run(project, trail, index, step):
+        if (index, "proposer") in closed and (
+            _more_to_run(project, trail, index, step) or _blocked(trail, index, step)
+        ):
             closed.discard((index, "proposer"))
         if review_loop.is_loop_step(step):
             closed -= {(index, r) for r in _loop_open(project, trail, index)}
@@ -594,6 +623,12 @@ def _decide(
     if waiting_gate is not None:
         return _Decision("wait", index, stage_id, None, "human-gate", waiting_gate,
                          f"gate {waiting_gate} awaits a human")  # fmt: skip
+    if role == "proposer" and not retry and _blocked(trail, index, stage_id):
+        return _Decision(
+            "pause", index, stage_id, role, "blocked",
+            detail=f"the {stage_id} run worked off no unit and units are pending; see its log, "
+            "fix the cause and advance with retry",
+        )  # fmt: skip
     disputed = _disputed(project, trail, index)
     if disputed is not None:
         return _Decision(

@@ -53,7 +53,7 @@ def test_the_brief_template_is_recorded_as_a_draft(
     result = tier_protocol.record_from_template(
         project, agent, _criteria(), [_q("openalex"), _q("arxiv")]
     )
-    assert result.created and result.status.value == "draft"
+    assert result.created and result.status.value == "ready"  # no person makes it ready (R-16)
     spec = current_protocol(project)
     assert spec is not None
     assert [s.name for s in spec.spec.sources] == ["openalex", "arxiv"]
@@ -82,3 +82,44 @@ def test_no_question_or_no_template_is_refused(
     project = _project(settings, clock)
     with pytest.raises(FactoryValidationError, match="question first"):
         tier_protocol.record_from_template(project, agent, _criteria(), [_q("openalex")])
+
+
+def test_a_revision_of_a_ready_brief_protocol_is_an_amendment(
+    settings: Settings, clock: FixedClock, agent: Actor
+) -> None:
+    from factory.model.protocol import CriterionEffect, ProtocolStatus
+
+    project = _project(settings, clock)
+    _question(project, agent)
+    first = tier_protocol.record_from_template(project, agent, _criteria(), [_q("arxiv")])
+    assert first.status is ProtocolStatus.READY  # a brief runs without a person: R-16
+    both = [_q("openalex"), _q("arxiv")]
+    with pytest.raises(FactoryValidationError, match="amendment"):
+        tier_protocol.record_from_template(project, agent, _criteria(), both)
+    amended = tier_protocol.record_from_template(
+        project, agent, _criteria(), both, reason="R1.F1: add the OpenAlex query"
+    )
+    assert amended.created and amended.status is ProtocolStatus.READY
+    current = current_protocol(project)
+    assert current is not None and [q.source for q in current.spec.queries] == ["openalex", "arxiv"]
+    criteria = _criteria()
+    criteria[0] = criteria[0].model_copy(update={"rule": "names a sub-quadratic mixer on images"})
+    with pytest.raises(FactoryValidationError, match="effects"):
+        tier_protocol.record_from_template(project, agent, criteria, both, reason="R2.F1")
+    tier_protocol.record_from_template(
+        project, agent, criteria, both, reason="R2.F1",
+        effects={"IN01": CriterionEffect.CLARIFIED},
+    )  # fmt: skip
+
+
+def test_where_the_protocol_gates_bind_it_stays_a_draft(
+    settings: Settings, clock: FixedClock, agent: Actor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory.model.protocol import ProtocolStatus
+    from factory.services import conductor
+
+    monkeypatch.setattr(conductor, "TIER_UNBOUND_GATES", {})  # as at pilot and systematic
+    project = _project(settings, clock)
+    _question(project, agent)
+    result = tier_protocol.record_from_template(project, agent, _criteria(), [_q("openalex")])
+    assert result.status is ProtocolStatus.DRAFT

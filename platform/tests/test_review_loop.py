@@ -446,3 +446,30 @@ def test_the_level_statement_names_the_findings_left_open(
         "findings left open: R5.F1 (queries: round 5)" in lines
     )
     assert "protocol gates do not bind a brief review: no person confirmed the protocol" in lines
+
+
+# ------------------------------------------------------------------- a blocked queue step
+
+
+def test_a_queue_step_that_works_off_nothing_pauses_as_blocked(
+    settings: Settings, clock: FixedClock
+) -> None:
+    """Shakedown la-brief-2: screening was refused (protocol not ready); the run ended with every
+    record still pending and the conductor took the step as done."""
+    project = _make(settings, clock, "brief")
+    runs = Runs()
+    conductor.begin_conductor(project, _plan(Tier.BRIEF, "screen", "extract"))
+
+    def busy(_p: Project, stage: str) -> dict[str, int]:
+        return {stage: 2359}
+
+    def step(retry: bool = False) -> conductor.ConductorStatus:
+        return conductor.advance(project, retry=retry, start_run=runs.start, pending=busy,
+                                 gate_closed=_open, reconcile=lambda _p: [])  # fmt: skip
+
+    step()
+    status = step()
+    assert status.state == "paused" and status.reason == "blocked"
+    assert runs.stages == ["screen"]
+    status = step(retry=True)
+    assert status.state == "running" and runs.stages == ["screen", "screen"]

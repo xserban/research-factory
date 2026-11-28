@@ -35,10 +35,15 @@ Pass `project`, `role` (`proposer`), `model` (your model id) and the bare skill 
      can apply to a title and abstract, `applies_at` (`title-abstract`, `full-text` or `either`)
      and `parent` (the slot, non-goal or sub-question it serves); an exclusion also takes a
      `priority` (1 is checked first). Cover every sub-question.
-   - Queries: one `keyword` query per source per allowed slot, each covering every family or
-     concept the goal names; a query that leaves one out is the first thing a reviewer flags.
-6. Do not set the protocol ready, run a PRESS review, or record a decision: in a conducted brief or
-   deep review those do not bind, and readiness is a human's act.
+   - Queries: one `keyword` query on **every** source the template names (up to its queries per
+     source), each covering every family or concept the goal names; a source without a query, or
+     a query that leaves a concept out, is a blocking finding.
+   - At brief and deep the protocol is recorded ready (screening needs it). In a revision, call
+     `protocol_from_template` again with the corrected criteria and queries, a `reason` naming
+     the finding ids it answers, and `effects` (`loosened`, `tightened` or `clarified`) for each
+     criterion whose text changed: it is recorded as an amendment.
+6. Do not run a PRESS review or record a decision: in a conducted brief or deep review those do
+   not bind.
 7. In a revision, answer every blocking finding with `review_reply`: `addressed` with what you
    changed, or `declined` with the reason (for example: the goal does not ask for it).
 8. End with a short report: the question id, the seeds added, the protocol id and gaps, the

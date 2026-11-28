@@ -33,6 +33,10 @@ Pass `project`, `role` (`verifier`), `model` (your model id) and the bare skill 
    sentence); `text` (what is wrong and what would fix it, concretely). A finding that restates an
    earlier one still open names it in `repeats`. Do not re-raise a finding the proposer declined
    with a sound reason; do not raise taste as blocking.
+   Always blocking, whatever else holds: a source the protocol lists with no query on it; a
+   family, concept or setting the goal names that a query or sub-question leaves out; a step
+   output that does not exist (no draft, no question); an evidence sentence its passage does not
+   support.
 4. Verdict with `review_record`: `accept` when no blocking finding is left (minor ones may be
    listed), else `revise`. One short `summary`: what you checked and what holds.
 5. End with a short report: the verdict, the findings by id, and any refusal verbatim.
