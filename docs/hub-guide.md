@@ -231,6 +231,8 @@ Used by `pipeline` and `flow` (the default "The story" tab; the earlier tabs are
 "chapter kit" section of `kit.css`; tests: `test_hub_ui_chapters.py` (pure helpers, Node) and
 `test_hub_ui_chapters_pages.py` (built pages), `test_hub_ui_story_corpus_sources.py` (Corpus and Sources stories).
 
+Chapter-kit pages, all of them: `pipeline`, `flow` (including its screening tab), `leaderboard`, `miners`, `corpus`, `sources`, `living`, `costs`, `data`, `findings`, `landscape`, `lenses`, `protocol`, `method`. Two pages are project-neutral by payload, not by code: `lenses` names its four slots (technique, architecture, span, human) from the miner field that feeds each in the project (`lenses.slots`: label, description, `source` as `miner.field`; a slot fed by nothing keeps its key and the page says so), and `method`'s default story tells the review's own method (search, screening, full text, mining, agreement, checks, write-up, taxonomies) from the sources, pipeline, protocol, screening, mining and method payloads; the lifecycle of the studied systems sits on the "Studied lifecycle", "Lifecycle detail" and "Steps" tabs, shown only when the method payload has data for them. Tests: `test_hub_lenses_slots.py`, `test_hub_ui_lenses_neutral.py`, `test_hub_ui_story_protocol_method.py`.
+
 ## 7. Adding a page: the steps
 
 1. **Payload builder** (`services/hub_<name>.py`): `build(ctx: HubContext) -> dict`. Pure over the
