@@ -108,8 +108,8 @@ def test_findings_counts_follow_the_scope_and_shares_are_labelled(
 ) -> None:
     ui, payload = findings_hub
     n, k = len(W), len(F_IN)
-    whole = run_chromium(f"file://{ui}/findings.html", tmp_path)
-    scoped = run_chromium(f"file://{ui}/findings.html#scope.from={FCUT}", tmp_path)
+    whole = run_chromium(f"file://{ui}/findings.html#tab=details", tmp_path)
+    scoped = run_chromium(f"file://{ui}/findings.html#tab=details&scope.from={FCUT}", tmp_path)
     assert _line(whole, "fscope").startswith(f"{n} of {n} papers in scope")
     assert _line(scoped, "fscope").startswith(f"{k} of {n} papers in scope")
     card = next(c for c in payload["cards"] if c["rule"] == "no_human")
