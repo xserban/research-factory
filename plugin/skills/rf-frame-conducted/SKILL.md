@@ -33,7 +33,8 @@ Pass `project`, `role` (`proposer`), `model` (your model id) and the bare skill 
    at most its queries per source; `project_status` and the refusal say which).
    - Criteria: `IN01`, ... and `EX01`, ... each with `statement`, an operational `rule` a screener
      can apply to a title and abstract, `applies_at` (`title-abstract`, `full-text` or `either`)
-     and `parent` (the slot, non-goal or sub-question it serves). Cover every sub-question.
+     and `parent` (the slot, non-goal or sub-question it serves); an exclusion also takes a
+     `priority` (1 is checked first). Cover every sub-question.
    - Queries: one `keyword` query per source per allowed slot, each covering every family or
      concept the goal names; a query that leaves one out is the first thing a reviewer flags.
 6. Do not set the protocol ready, run a PRESS review, or record a decision: in a conducted brief or

@@ -303,7 +303,7 @@ def test_a_reply_must_answer_every_blocking_finding(
     _revise(project, reviewer, _blocking("a"), _blocking("b"))
     _step(project, runs)  # the proposer's revision
     one = [Reply(finding_id="R1.F1", action="addressed", note="done")]
-    with pytest.raises(FactoryValidationError, match="unanswered: R1.F2"):
+    with pytest.raises(FactoryValidationError, match=r"unanswered: R1\.F2"):
         review_loop.record_reply(project, proposer, one)
     stray = [*one, Reply(finding_id="R1.F2", action="declined", note="n"),
              Reply(finding_id="R9.F1", action="declined", note="n")]  # fmt: skip
@@ -428,3 +428,21 @@ def test_the_frame_fingerprint_is_stable(settings: Settings, clock: FixedClock) 
     first = _REAL_FINGERPRINT(project, "frame")
     assert first == _REAL_FINGERPRINT(project, "frame") and len(first) == 64
     assert _REAL_FINGERPRINT(project, "write") != first
+
+
+def test_the_level_statement_names_the_findings_left_open(
+    settings: Settings, clock: FixedClock, reviewer: Actor, proposer: Actor
+) -> None:
+    from factory.services.level_statement import level_statement
+
+    project = _make(settings, clock, "brief")
+    runs = Runs()
+    conductor.begin_conductor(project, _plan(Tier.BRIEF, "frame", "gather"))
+    _loop_to(project, runs, reviewer, proposer, review_loop.MAX_ROUNDS)
+    _step(project, runs)
+    lines = level_statement(project).lines
+    assert (
+        "agent review of frame: ended without agreement (max-rounds) after 5 rounds; blocking "
+        "findings left open: R5.F1 (queries: round 5)" in lines
+    )
+    assert "protocol gates do not bind a brief review: no person confirmed the protocol" in lines

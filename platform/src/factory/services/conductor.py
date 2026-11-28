@@ -366,6 +366,16 @@ def _loop_open(project: Project, trail: _Trail, index: int) -> set[str]:
     return set()
 
 
+def disputed_step(project: Project) -> tuple[str, int] | None:
+    """The open conductor run's id and the first loop step whose escaped loop holds it
+    (`review-disputed`), if any."""
+    trail = _load(project)
+    if trail is None:
+        return None
+    index = _disputed(project, trail, len(trail.meta.steps) - 1)
+    return None if index is None else (trail.meta.conductor_id, index)
+
+
 def _disputed(project: Project, trail: _Trail, upto: int) -> int | None:
     """The first loop step up to `upto` whose loop escaped with blocking findings open at a tier
     that does not continue past it, and that no human has released (`review.released`)."""

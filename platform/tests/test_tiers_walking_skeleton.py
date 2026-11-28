@@ -73,13 +73,12 @@ STEPS = ("frame", "gather", "screen", "acquire", "screen-ft", "extract", "extrac
 `screen-ft` the full-text phase after `acquire`, `extract-b` the second-pass run of the extract
 step (a separate run and session; the plan's `second_pass` data asks for it)."""
 HUMAN_GATES = {
-    "protocol.ready",
-    "protocol.press_confirm",
     "import.resolution_confirm",
     "manuscript.citation_confirm",
 }
 """The gates the conductor keeps for a person at `attended` (`conductor.STEP_GATES` minus the ones
-the exploratory presets already leave to an agent)."""
+the exploratory presets already leave to an agent, and minus the protocol gates, which do not bind
+a brief: `conductor.TIER_UNBOUND_GATES`)."""
 
 TITLES = (
     "Linear attention for vision transformers",
@@ -417,10 +416,11 @@ def test_the_second_pass_is_a_separate_run_in_a_separate_session(skeleton: Skele
 def test_a_human_only_gate_made_the_conductor_wait(skeleton: Skeleton) -> None:
     project = skeleton.project
     first = skeleton.waits[0]
-    assert first[0] == "frame" and first[1] in {"protocol.ready", "protocol.press_confirm"}
-    assert first[2] == 1  # only the frame run had started: no run for a human gate, none after it
+    # No protocol gate binds a brief (`conductor.TIER_UNBOUND_GATES`): the first wait is gather's.
+    assert first[0] == "gather" and first[1] == "import.resolution_confirm"
+    assert first[2] == 2  # frame and gather had started: no run for a human gate, none after it
     assert {gate for _, gate, _ in skeleton.waits} <= HUMAN_GATES
-    assert {stage for stage, _, _ in skeleton.waits} <= {"frame", "gather", "write"}
+    assert {stage for stage, _, _ in skeleton.waits} <= {"gather", "write"}
     paused = [e for e in _events(project) if e.type == "conductor.paused"]
     assert len(paused) == len(skeleton.waits)
     assert {e.payload["reason"] for e in paused} == {"human-gate"}

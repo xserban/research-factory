@@ -95,6 +95,13 @@ class FakeRunner:
 
 
 @pytest.fixture(autouse=True)
+def _frame_gates_bind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise the gate mechanics through the frame step's protocol gates; a brief
+    unbinds them (`TIER_UNBOUND_GATES`, tested in `test_review_loop.py`)."""
+    monkeypatch.setattr(conductor, "TIER_UNBOUND_GATES", {})
+
+
+@pytest.fixture(autouse=True)
 def automatic_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
     """Stands for the platform's deterministic step (`default_automatic`): records the calls."""
     calls: list[tuple[str, int]] = []
@@ -497,10 +504,10 @@ def test_roles_are_separate_runs_when_an_agent_closes_the_gate(
 
     monkeypatch.setattr(gates, "effective_policy", policy(PolicyKind.AGENT))
     project = make(settings, clock, "autonomous")
-    conductor.begin_conductor(project, plan("write"))
+    conductor.begin_conductor(project, plan("gather"))  # write has a review loop
     status = drive(project, fake)
     assert status.state == "finished"
-    assert fake.stages == ["write", "conduct-verify", "conduct-audit"]
+    assert fake.stages == ["gather", "conduct-verify", "conduct-audit"]
     assert len({c[2] for c in fake.calls}) == 3
     roles = [e.payload["role"] for e in _events(project, "conductor.step_started")]
     assert roles == ["proposer", "verifier", "auditor"]
@@ -524,9 +531,9 @@ def test_no_role_run_for_a_human_only_gate(
 
     monkeypatch.setattr(gates, "effective_policy", policy(PolicyKind.HUMAN))
     project = make(settings, clock, "autonomous")
-    conductor.begin_conductor(project, plan("write"))
+    conductor.begin_conductor(project, plan("gather"))
     status = drive(project, fake, gate_closed=lambda *_a: False)
-    assert status.state == "waiting" and fake.stages == ["write"]
+    assert status.state == "waiting" and fake.stages == ["gather"]
 
 
 # ------------------------------------------------------------------- the log and the runner
@@ -582,7 +589,9 @@ def test_the_stages_are_declared_without_the_gate_acts() -> None:
         assert re.match(STAGE_KEY_RE, key) and runner.is_stage_key(key)
         if key == "extract-b":  # a work queue of its own: see the second-pass tests
             continue
-        assert spec.model == "claude-sonnet-5-5" and spec.fixed_cap == 1
+        judged = ("frame", "write", "review-frame", "review-write")
+        assert spec.model == (runner.OPUS if key in judged else "claude-sonnet-5-5")
+        assert spec.fixed_cap == 1
         assert all(t.startswith("mcp__factory__") for t in spec.tools)
         assert not [t for t in spec.tools if re.search(r"release|press|amend|confirm|decide", t)]
     for key in ("conduct-verify", "conduct-audit"):
@@ -592,8 +601,15 @@ def test_the_stages_are_declared_without_the_gate_acts() -> None:
             if t.endswith(("_record", "_write", "_propose", "_create", "_run", "_fetch"))
         ]
         assert writes == []
+    for key in ("review-frame", "review-write"):  # a reviewer writes its verdict alone
+        writes = [
+            t
+            for t in runner.STAGES[key].tools
+            if t.endswith(("_record", "_write", "_propose", "_create", "_run", "_fetch", "_reply"))
+        ]
+        assert writes == ["mcp__factory__review_record"]
     assert {runner.STAGES[k].skill for k in ("frame", "gather", "acquire")} == {
-        "rf-frame",
+        "rf-frame-conducted",
         "rf-search-run",
         "rf-acquire",
     }
@@ -913,10 +929,10 @@ def test_the_conductor_draws_the_platform_audit_before_the_auditor_starts(
         lambda _p, stage: drawn.append((stage, len(fake.stages))) or [],
     )
     project = make(settings, clock, "autonomous")
-    conductor.begin_conductor(project, plan("write"))
+    conductor.begin_conductor(project, plan("gather"))
     assert drive(project, fake).state == "finished"
-    assert drawn == [("write", 2)]  # after proposer and verifier, before the auditor run
-    assert fake.stages == ["write", "conduct-verify", "conduct-audit"]
+    assert drawn == [("gather", 2)]  # after proposer and verifier, before the auditor run
+    assert fake.stages == ["gather", "conduct-verify", "conduct-audit"]
 
 
 # ------------------------------------------- a queue step runs again until its queue is empty

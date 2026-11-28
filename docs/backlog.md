@@ -1298,3 +1298,27 @@ Status: new · Added: 2026-11-24 · Slice: — · Depends on: the search record 
 **Why:** programme runs will make absence claims constantly ("nobody compared compression rates for 3D"), and absence is the hardest claim to support. Today an absence is a sentence in a report; it should be a derived statement from the search record.
 **Rigour notes:** computed from the recorded searches and screening, never typed; wording is fixed by the platform ("not found in these sources"), so an agent cannot upgrade it to "does not exist"; a claim goes stale when the search record grows (new watch results).
 **Open questions:** whether it is a report section over existing events (no new event type) or needs its own record; the link to the gap-finder statistics; how a watch run re-checks an open absence claim.
+
+## Shakedown of the tier runs (added 2026-11-28)
+
+
+### IDEA-145 — Narrative report in the style of a deep-research report, with every sentence verified
+Status: new · Added: 2026-11-28 · Slice: — · Depends on: the `write` stage and drafts (rf-write, `draft_*`), anchored passages (`factory/document/`), manuscript verification; Living Syllabus `docs/DESIGN.md` (note pipeline)
+**What:** a "complete report" output like Gemini Deep Research's: a narrative across threads (which primitive wins where, and why), with a selection playbook, written from the project's read set, where every evidence sentence cites an anchored paragraph and a short quote and passes an independent claim check. The researcher suggested writing it with Gemini, for its larger context window.
+**Why:** deep-research reports are getting good at connecting findings across many papers; the factory's reports (`brief note`, `report evidence`, `answers export`) are organised around extracted rows and do not connect threads. Seen on 2026-11-28: a 73-reference Gemini report on linear attention for vision and medical imaging (about 1 h) read well, but 2 references resolved to the wrong paper, one cited an author's homepage, and about 30 pointed to second-hand sites.
+**Rigour notes:** narrative sentences are labelled background, evidence or interpretation; evidence sentences must resolve to an anchored paragraph whose text contains the quote (platform check, no model); the claim check runs in a separate session, preferably another model family; report claims from external tools stay leads, never evidence. Build once and share with Living Syllabus notes (outline → draft → check) rather than as a second writer.
+**Open questions:** using Gemini needs a ruling: CLAUDE.md says all judgement comes from Claude through MCP; a Gemini CLI session acting as an MCP client would keep the platform model-free but changes that rule; provenance must name the tool and model. Whether the shakedown runs (`la-brief`, `la-deep`, 2026-11-28) show which parts a report needs before building it.
+
+### IDEA-146 — `brief new` cannot set the autonomy level (shakedown finding)
+Status: new · Added: 2026-11-28 · Slice: 9 · Depends on: decision 164 (autonomy levels), `services/project.py::init_project`
+**What:** `factory brief new` records the question but has no `--autonomy-level`; `factory init` takes `--tier` and `--autonomy-level` but records no question. An autonomous `brief` or `deep` project with its goal cannot be created from the CLI. The service accepts both (`init_project(..., tier=, autonomy_level=)` then `state_goal`). Found while setting up the first real tier runs.
+**Why:** the faster tier path is meant to run like a deep-research tool; its first step should not need a script.
+**Rigour notes:** the level is fixed at init (decision 161), so the option belongs on the creating command, not a later one.
+**Open questions:** add `--autonomy-level` to `brief new`, or let `init` take the goal.
+
+### IDEA-147 — A reviewer of another model family in the review loops
+Status: new · Added: 2026-11-28 · Slice: 9 · Depends on: the review loops (plan 2026-11-28-review-loops), a decision on the rule that judgement comes from Claude through MCP
+**What:** let the reviewer of a review loop (stages `review-frame`, `review-write`), or an extra auditor after it, be a session of another model family: Gemini CLI first, launched headless by the runner as an MCP client of the factory, with its model named in the provenance. Antigravity only if it can run without its interface.
+**Why:** two Opus sessions are independent but share the same blind spots; a reviewer of another family catches the misreadings both would make. The researcher asked for it on 2026-11-28.
+**Rigour notes:** the platform stays model-free (the reviewer is an outside process, as `claude -p` is); the verdict is recorded with the same validation as any reviewer's; agreement between families is measured, not assumed.
+**Open questions:** the ruling on CLAUDE.md's "All judgement comes from Claude through MCP" (shared with IDEA-145); whether Gemini CLI honours an allow-list as strictly as `--allowedTools`; cost and context per round.

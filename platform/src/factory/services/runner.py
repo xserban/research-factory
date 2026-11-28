@@ -40,10 +40,12 @@ Invariants:
   writes `spar.role_started` with `runner.started`. After a run ends, the watcher advances a begun
   v2 request to its next role; a failed role stops the chain.
 - The stages `frame`, `gather`, `acquire`, `write`, `understand`, `develop-lead`, `develop-draft`,
-  `develop-critic`, `maintain`, `conduct-verify` and `conduct-audit` (plan
-  tiers-and-autonomy C8) are started only by the conductor (`services/conductor.py`): one unit per
-  run, Sonnet, an allow-list that leaves out the gate acts of the stage (no confirm, release,
-  amend or PRESS review), and the verifier and auditor read only. Their pending unit is the
+  `develop-critic`, `maintain`, `conduct-verify`, `conduct-audit`, `review-frame` and
+  `review-write` (plan tiers-and-autonomy C8; review loops, plan 2026-11-28-review-loops) are
+  started only by the conductor (`services/conductor.py`): one unit per run, Sonnet (Opus for
+  `frame`, `write` and their reviewers), an allow-list that leaves out the gate acts of the stage
+  (no confirm, release, amend or PRESS review), the verifier and auditor read only, and a
+  reviewer writes only its verdict (`review_record`). Their pending unit is the
   conductor's current step. The runner records no human act.
 - Stages: `screen`, `extract`, `appraise`, `contributions`, `intuition` and `mine:<miner id>`; the
   derivation of which apply and the pipeline over them are in `factory.services.pipeline`. The
@@ -392,6 +394,19 @@ _CONDUCT_READ: Final = (
     f"{_P}ledger_view",
     f"{_P}trace",
 )
+_REVIEW_TOOLS: Final = (
+    *_CONDUCT_READ,
+    f"{_P}question_view",
+    f"{_P}seed_list",
+    f"{_P}protocol_view",
+    f"{_P}term_list",
+    f"{_P}draft_list",
+    f"{_P}draft_status",
+    f"{_P}draft_render",
+    f"{_P}chat_verify",
+    *_REVIEW_RECORD,
+)
+"""Both reviewers' tools (`rf-review` names the reads of either step): reads, and the verdict."""
 STAGES.update(
     {
         # Lifecycle stages run by the conductor (`services/conductor.py`, plan tiers-and-autonomy
@@ -597,14 +612,7 @@ STAGES.update(
             model=OPUS,
             skill="rf-review",
             role="verifier",
-            tools=(
-                f"{_P}project_status",
-                f"{_P}question_view",
-                f"{_P}seed_list",
-                f"{_P}protocol_view",
-                f"{_P}term_list",
-                *_REVIEW_RECORD,
-            ),
+            tools=_REVIEW_TOOLS,
             kinds=(),
             unit="review round",
             fixed_cap=1,
@@ -613,15 +621,7 @@ STAGES.update(
             model=OPUS,
             skill="rf-review",
             role="verifier",
-            tools=(
-                *_CONDUCT_READ,
-                f"{_P}question_view",
-                f"{_P}draft_list",
-                f"{_P}draft_status",
-                f"{_P}draft_render",
-                f"{_P}chat_verify",
-                *_REVIEW_RECORD,
-            ),
+            tools=_REVIEW_TOOLS,
             kinds=(),
             unit="review round",
             fixed_cap=1,

@@ -306,18 +306,54 @@ def review_view(project: Project) -> ReviewView:
 def release(project: Project, actor: Actor, note: str) -> ReviewReleased:
     """A human releases the escaped loop at which the conductor paused (`review-disputed`): the
     run continues with the findings open and labelled. Refused, nothing written, for a non-human
-    actor or when the conductor is not paused on a disputed loop."""
+    actor or when no escaped loop holds the conductor."""
     from factory.services import conductor
 
     if actor.kind != "human":
         raise _refuse("actor", "only a human releases a disputed review")
     with project.writing():
-        status = conductor.conductor_status(project)
-        if status.state != "paused" or status.reason != "review-disputed":
-            raise _refuse("conductor", "the conductor is not paused on a disputed review")
-        step = status.steps.index(status.stage_id or "")
+        held = conductor.disputed_step(project)
+        if held is None:
+            raise _refuse("conductor", "no review loop holds the conductor")
         payload = ReviewReleased(
-            conductor_id=status.conductor_id or "", step=step, note=note.strip() or "released"
+            conductor_id=held[0], step=held[1], note=note.strip() or "released"
         )
         project.record([project.events.make("review.released", payload, actor)])
     return payload
+
+
+def review_lines(project: Project) -> list[str]:
+    """The level-statement lines of the review loops that ended (`conductor.review_ended`): one per
+    loop, with each open blocking finding and its text, and a line saying the protocol gates did
+    not bind where the tier unbinds them."""
+    from factory.model.conductor import ConductorReviewEnded
+    from factory.services.conductor import TIER_UNBOUND_GATES
+    from factory.services.project import project_levels
+
+    lines: list[str] = []
+    ended = [
+        ConductorReviewEnded.model_validate(e.payload)
+        for e in read_typed(project.paths.events_dir, project.catalog, ("conductor.review_ended",))
+        if e.actor.kind == "system"
+    ]
+    for end in ended:
+        rounds = f"{end.rounds} round{'s' if end.rounds > 1 else ''}"
+        if end.outcome == "accepted":
+            lines.append(f"agent review of {end.stage_id}: accepted after {rounds}")
+            continue
+        texts = {
+            f.finding_id: f"{f.target}: {f.text}"
+            for v in verdicts(project, end.conductor_id, end.step)
+            for f in v.findings
+        }
+        open_text = "; ".join(f"{i} ({texts.get(i, '')})" for i in end.open_findings)
+        lines.append(
+            f"agent review of {end.stage_id}: ended without agreement ({end.reason}) after "
+            f"{rounds}; blocking findings left open: {open_text}"
+        )
+    tier = project_levels(project).tier
+    if ended and tier is not None and TIER_UNBOUND_GATES.get(tier.value):
+        lines.append(
+            f"protocol gates do not bind a {tier.value} review: no person confirmed the protocol"
+        )
+    return lines
