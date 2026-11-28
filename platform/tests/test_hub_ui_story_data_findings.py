@@ -59,8 +59,18 @@ def _works(ui: Path) -> list[str]:
     return [w["id"] for w in shell["works"]]
 
 
-def _field(miner: str, name: str, read: int, missing: int, gap: int) -> dict[str, Any]:
+def _field(
+    miner: str,
+    name: str,
+    read: int,
+    missing: int,
+    gap: int,
+    missing_idx: list[int] | None = None,
+    undetermined_idx: list[int] | None = None,
+) -> dict[str, Any]:
     return {
+        "missing_idx": [] if missing_idx is None else missing_idx,
+        "undetermined_idx": [] if undetermined_idx is None else undetermined_idx,
         "key": f"{miner}.{name}",
         "miner": miner,
         "field": name,
@@ -103,10 +113,10 @@ def _craft_data(ui: Path) -> list[str]:
     }
     m["holes"] = {
         "fields": [
-            _field("m-x-a", "kind", 5, 2, 1),
+            _field("m-x-a", "kind", 5, 2, 1, [0, 4], [3]),
             _field("m-x-a", "mode", 5, 0, 0),
-            _field("m-x-b", "kind", 3, 1, 0),
-            _field("m-x-c", "kind", 2, 0, 2),
+            _field("m-x-b", "kind", 3, 1, 0, [0]),
+            _field("m-x-c", "kind", 2, 0, 2, [], [3, 4]),
         ],
         "works": [
             {
@@ -234,12 +244,12 @@ def test_data_story_follows_the_scope_bar_and_labels_the_whole_corpus_counts(
         and "1 paper in scope miss several coded fields" in flat
     )
     assert "1 field empty or undetermined" in flat
-    # the per-column counts have no per-work rows: they keep the whole corpus and say so
-    assert "scope-label" in dom
-    assert (
-        f"2 of 5 · {pct(2, 5)}" in flat
-        and "These counts cover every included paper the miner read" in flat
-    )
+    # the per-column counts list their papers, so they are recomputed over the scope (no whole-corpus label)
+    assert "These counts cover every included paper the miner read" not in flat
+    assert f"2 of 3 columns have a value for every paper their miner read ({pct(2, 3)})" in flat
+    assert f"blank for 1 of 2 of the papers read ({pct(1, 2)})" in flat
+    assert "2 of 3 columns hold answers such as" in flat
+    assert f"2 of 2 · {pct(2, 2)}" in flat
     assert ids == [
         "ch-miners",
         "ch-twice",
@@ -254,12 +264,24 @@ def test_data_story_follows_the_scope_bar_and_labels_the_whole_corpus_counts(
     assert flat != _story(_dom(f"file://{ui}/data.html", tmp_path))
 
 
-def test_data_story_empty_scope_names_itself_and_keeps_only_whole_corpus_chapters(
+def test_data_story_empty_scope_names_itself_and_drops_the_recomputable_chapters(
     data: tuple[Path, list[str]], tmp_path: Path
 ) -> None:
     ui, _ids = data
     dom = _dom(f"file://{ui}/data.html#scope.from=2999-01", tmp_path)
     assert "No paper falls in this scope" in _story(dom) and "data-scope-reset" in dom
+    assert _chapters(dom) == []  # every column lists its papers, so none keeps a whole-corpus count
+
+
+def test_data_story_keeps_whole_corpus_columns_for_a_payload_without_paper_lists(
+    data: tuple[Path, list[str]], tmp_path: Path
+) -> None:
+    ui, _ids = data
+    m = _payload(ui, "mining")
+    for f in m["holes"]["fields"]:
+        del f["missing_idx"], f["undetermined_idx"]
+    _rewrite(ui, "mining", m)
+    dom = _dom(f"file://{ui}/data.html#scope.from=2999-01", tmp_path)
     assert _chapters(dom) == ["ch-columns", "ch-gaps"]
     assert "scope-label" in dom
 
@@ -326,6 +348,7 @@ def _craft_findings(ui: Path) -> list[str]:
         numerator=3,
         denominator=5,
         ids=[ids[0], ids[1], ids[3]],
+        rest_ids=[ids[2], ids[4]],
         params={"share_cap": "Three in five"},
         evidence=[{"work": ids[i], "quote": f"quote {i}"} for i in (0, 1, 3)],
         distribution=[
@@ -338,6 +361,7 @@ def _craft_findings(ui: Path) -> list[str]:
         numerator=1,
         denominator=4,
         ids=[ids[2]],
+        rest_ids=[ids[3], ids[4], ids[5]],
         params={"stage": "alpha", "share_cap": "A quarter", "share": "a quarter"},
         evidence=[{"work": ids[2], "quote": "quote 2"}],
         extra={"stage": "a", "most_automated": {"stage": "b", "n": 3}},
@@ -347,6 +371,7 @@ def _craft_findings(ui: Path) -> list[str]:
         numerator=2,
         denominator=3,
         ids=[ids[0], ids[5]],
+        rest_ids=[ids[1]],
         params={"share_cap": "Two in three", "share": "two in three", "code_cap": "x", "code": "x"},
         evidence=[{"work": ids[0], "quote": "quote 0"}, {"work": ids[5], "quote": "quote 5"}],
         extra={"code_released": {"n": 1}},
@@ -377,6 +402,7 @@ def _craft_findings(ui: Path) -> list[str]:
             stage("b", "Beta stage", [ids[3], ids[4], ids[5]], 4),
         ],
         "of": 4,
+        "of_ids": [ids[2], ids[3], ids[4], ids[5]],
         "core": 0,
         "population": {},
         "methods": "m",
@@ -485,22 +511,29 @@ def test_findings_story_has_a_chapter_per_card_and_numbers_equal_the_payload(
     assert "scope-label" not in dom
 
 
-def test_findings_story_follows_the_scope_bar_and_labels_the_distributions(
+def test_findings_story_recomputes_shares_over_the_scope_and_labels_the_distributions(
     findings: tuple[Path, list[str]], tmp_path: Path
 ) -> None:
     ui, _ids = findings
     dom = _dom(f"file://{ui}/findings.html#scope.from=2021-01", tmp_path)
     flat = _text(dom[dom.index('id="fstory"') :])
-    # papers 3 to 5 are in scope; no_human keeps one of its three papers, data release one of two
-    assert f"1 of 3 of the papers behind this finding are in scope ({pct(1, 3)})" in flat
-    assert f"1 of 2 of the papers behind this finding are in scope ({pct(1, 2)})" in flat
-    assert "Over the whole corpus: 3 of 5 papers (60%)" in flat
+    # papers 3 to 5 are in scope: every card lists its denominator's papers, so its share is recomputed
+    assert f"1 of 2 papers ({pct(1, 2)}) in scope count towards this finding" in flat  # no_human
+    assert (
+        f"1 of 1 papers ({pct(1, 1)}) in scope count towards this finding" in flat
+    )  # data release
+    assert (
+        f"0 of 3 papers ({pct(0, 3)}) in scope count towards this finding" in flat
+    )  # least automated
+    assert "Over the whole corpus" not in flat
     assert "Backed by 1 quotation from 1 paper in scope" in flat
-    assert "3 papers in scope automate beta stage, the most of any stage" in flat
+    assert f"3 of 3 papers ({pct(3, 3)}) automate beta stage, the most of any stage" in flat
     assert "1 papers in scope" not in flat
     assert "2 papers in scope have both a claim and a validation level" in flat
     # the distribution has no per-work rows for the denominator: whole corpus, labelled
-    assert f"3 of 5 · {pct(3, 5)}" in flat and "scope-label" in dom
+    assert (
+        f"3 of 5 · {pct(3, 5)}" in flat and "scope-label" in dom
+    )  # the value distribution stays whole
     assert "The distribution counts every included paper" in flat
     whole = _text(_dom(f"file://{ui}/findings.html", tmp_path))
     assert whole != _text(dom)
@@ -545,3 +578,20 @@ def test_findings_page_clicks_raise_no_script_error(findings: tuple[Path, list[s
     ui, _ids = findings
     result = _drive(ui / "findings.html")
     assert result["done"] and not result["errors"], result["errors"][:5]
+
+
+def test_findings_story_keeps_the_whole_corpus_label_for_a_card_without_paper_lists(
+    findings: tuple[Path, list[str]], tmp_path: Path
+) -> None:
+    ui, _ids = findings
+    f = _payload(ui, "findings")
+    for c in f["cards"]:
+        c.pop("rest_ids", None)
+    f["cycle"].pop("of_ids")
+    _rewrite(ui, "findings", f)
+    flat = _text(
+        _dom(f"file://{ui}/findings.html#scope.from=2021-01", tmp_path).split('id="fstory"', 1)[1]
+    )
+    assert f"1 of 3 of the papers behind this finding are in scope ({pct(1, 3)})" in flat
+    assert "Over the whole corpus: 3 of 5 papers (60%)" in flat
+    assert "3 papers in scope automate beta stage, the most of any stage" in flat

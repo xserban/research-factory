@@ -352,6 +352,16 @@ def test_holes_per_field_and_works_with_most_thin_primary_fields() -> None:
     assert f["m-test.stance"]["share_of_included"] == pytest.approx(3 / 4)  # missing + unread
     assert f["m-test.shape"]["missing"] == 1
     assert f["m-test.stance"]["required"] is True
+    # the papers behind each count, as positions in the coverage works list
+    works = hm.coverage(mk_data(rows, sets))["works"]
+    assert [works[i] for i in f["m-test.stance"]["missing_idx"]] == ["w2", "w3"]
+    assert [works[i] for i in f["m-test.shape"]["missing_idx"]] == ["w3"]
+    assert f["m-test.stance"]["undetermined_idx"] == []
+    for x in f.values():
+        assert (
+            len(x["missing_idx"]) == x["missing"]
+            and len(x["undetermined_idx"]) == x["undetermined"]
+        )
     assert h["works"][0] == {
         "id": "w3",
         "title": "Title w3",
@@ -376,6 +386,9 @@ def test_holes_count_undetermined_values_apart_from_missing_ones() -> None:
     f = {x["key"]: x for x in h["fields"]}
     assert f["m-test.stance"]["undetermined"] == 1 and f["m-test.stance"]["missing"] == 0
     assert f["m-test.shape"]["undetermined"] == 0 and f["m-test.shape"]["missing"] == 1
+    works = hm.coverage(mk_data(rows, sets, spec=spec))["works"]
+    assert [works[i] for i in f["m-test.stance"]["undetermined_idx"]] == ["w1"]
+    assert f["m-test.stance"]["missing_idx"] == []
     assert f["m-test.topic_secondary"]["primary"] is False  # secondaries never rank works
     assert h["works"] == [
         {

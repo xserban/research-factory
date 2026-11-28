@@ -541,3 +541,23 @@ def test_findings_payload_looks_layers_up_through_the_duplicate_source(
     p = hf.findings_payload(project, data=data)
     groups = {g["key"]: g["n"] for g in p["openness"]["groups"]}
     assert groups == {"all": 4, "applied": 1, "unlayered": 3}
+
+
+def test_every_paper_denominator_is_ids_plus_rest_ids(payload: dict[str, Any]) -> None:
+    """A card's denominator papers are its `ids` and `rest_ids`, with no overlap; a denominator that
+    counts techniques has no `rest_ids`."""
+    for c in payload["cards"]:
+        if not c["available"]:
+            continue
+        if c["rule"] == "most_varied_stage":
+            assert c["rest_ids"] is None
+            continue
+        assert not set(c["ids"]) & set(c["rest_ids"]), c["rule"]
+        assert len(c["ids"]) + len(c["rest_ids"]) == c["denominator"], c["rule"]
+    assert set(card(payload, "no_human")["rest_ids"]) == {"w04", "w05", "w06", "w07", "w08"}
+    code = card(payload, "data_release")["extra"]["code_released"]
+    assert len(code["ids"]) + len(code["rest_ids"]) == code["denominator"]
+    cyc = payload["cycle"]
+    assert len(cyc["of_ids"]) == cyc["of"] == 6
+    for s in cyc["stages"]:
+        assert set(s["ids"]) <= set(cyc["of_ids"])
