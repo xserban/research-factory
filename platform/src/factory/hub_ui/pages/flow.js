@@ -55,12 +55,12 @@ const EQ = {
 };
 
 /* ---------- state and hash ---------- */
-const TABS = [['where', 'Where the records went'], ['screening', 'Screening'], ['replay', 'Replay'], ['paths', 'Paths']];
-const S = { tab: 'where', view: 'flow', node: 'included', facet: {}, sk: 'title', sd: 1, q: '', more: 100, stage: null, dfilter: 'all', dmore: 20, lanes: [], cell: null };
+const TABS = [['story', 'The story'], ['where', 'Where the records went'], ['screening', 'Screening'], ['replay', 'Replay'], ['paths', 'Paths']];
+const S = { tab: 'story', view: 'flow', node: 'included', facet: {}, sk: 'title', sd: 1, q: '', more: 100, stage: null, dfilter: 'all', dmore: 20, lanes: [], cell: null };
 const FACET_KEYS = ['layer', 'human', 'year', 'outcome', 'source', 'step'];
 function loadHash() {
   const h = H.hash.get(); S.lanes = (h.get('lanes') || '').split(',').filter(Boolean).slice(0, 20);
-  S.tab = TABS.some(t => t[0] === h.get('tab')) ? h.get('tab') : S.lanes.length ? 'paths' : 'where';
+  S.tab = TABS.some(t => t[0] === h.get('tab')) ? h.get('tab') : S.lanes.length ? 'paths' : ['view', 'node', 'sort', 'cell', ...FACET_KEYS].some(k => h.get(k)) ? 'where' : 'story';
   S.view = h.get('view') === 'waffle' ? 'waffle' : 'flow'; S.node = h.get('node') || 'included';
   S.facet = {}; FACET_KEYS.forEach(k => { if (h.get(k)) S.facet[k] = new Set(h.get(k).split('|')); });
   S.cell = h.get('cell') ? h.get('cell').split('~') : null;
@@ -68,7 +68,7 @@ function loadHash() {
   S.stage = h.get('stage'); S.dfilter = h.get('dis') || 'all';
 }
 function saveHash(extra = {}) {
-  const o = { tab: S.tab === 'where' ? null : S.tab, view: S.tab === 'where' && S.view !== 'flow' ? S.view : null, node: S.tab === 'where' && S.node !== 'included' ? S.node : null,
+  const o = { tab: S.tab === 'story' ? null : S.tab, view: S.tab === 'where' && S.view !== 'flow' ? S.view : null, node: S.tab === 'where' && S.node !== 'included' ? S.node : null,
     sort: S.tab === 'where' && !(S.sk === 'title' && S.sd === 1) ? S.sk + ':' + S.sd : null, lanes: S.lanes.join(',') || null, ...extra };
   FACET_KEYS.forEach(k => o[k] = S.tab === 'where' && S.facet[k] && S.facet[k].size ? [...S.facet[k]].join('|') : null);
   o.cell = S.tab === 'where' && S.cell ? S.cell.join('~') : null;
@@ -158,13 +158,106 @@ ${d.flow.reconciles ? `<p class="meta" role="status">The ledger reconciles with 
 function showTab(t, keep) {
   cleanup(); cleanup = () => {}; S.tab = t; if (!keep) saveHash();
   document.querySelectorAll('#tabs [data-t]').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === t));
-  const p = $('#pane'); p.innerHTML = ''; ({ where: tabWhere, screening: tabScreening, replay: tabReplay, paths: tabPaths })[t](p);
+  const p = $('#pane'); p.innerHTML = ''; ({ story: tabStory, where: tabWhere, screening: tabScreening, replay: tabReplay, paths: tabPaths })[t](p);
 }
 document.querySelectorAll('#tabs [data-t]').forEach(b => b.onclick = () => showTab(b.dataset.t));
 addEventListener('hashchange', () => { loadHash(); showTab(S.tab, true); });
 document.addEventListener('hub:theme', () => showTab(S.tab, true));
 const infoPanel = (what, read, how) => `<b>What it shows</b>${what}${read ? `<p><span class=k>How to read it.</span> ${read}</p>` : ''}${how ? `<p><span class=k>How it's computed.</span> ${how}</p>` : ''}`;
 const miniTip = (html, el) => { const r = el.getBoundingClientRect(); H.tipHtml(html, { clientX: r.right, clientY: r.top }); };
+
+/* ================= tab 0: the story, one chapter per stage, in the Overview's chapter style ================= */
+function tabStory(p) {
+  const CHK = window.HUB_CH, num = CHK.num, xofy = CHK.xofy;
+  const inf = (h, l) => h ? H.info(h, l) : '';
+  const chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
+  const desc = rows => rows.slice().sort((a, b) => b.value - a.value);
+  const sumRows = rows => rows.reduce((a, r) => a + r.value, 0);
+  const reasonRows = (obj, tone) => desc(Object.keys(obj || {}).filter(k => obj[k]).map(k => ({ label: `${k} · ${critLabel(k)}`, value: obj[k], tone })));
+  const goWhere = `<p class="ch-cap"><button type="button" class="chip" data-goto="where">Open the record list</button></p>`;
+
+  /* 1. identified */
+  const srcRows = desc([...Object.entries(F.identified_databases || {}), ...Object.entries(F.identified_other || {})].filter(([, n]) => n > 0).map(([k, n]) => ({ label: H.pretty(k), value: n, of: st.identified, tone: 'acc' })));
+  add({ id: 'identified', kicker: 'Identified', title: 'Where the records came from',
+    lead: `${num(st.identified)} records were identified from ${num(srcRows.length)} sources; ${xofy(st.dup, st.identified, 'were duplicates')}.`, count: `${num(st.identified)} identified`,
+    info: inf((d.flow.methods || {}).identification, 'About identification'),
+    body: srcRows.length ? CHK.hbars(srcRows, { label: 'Records identified, by source', max: st.identified }) : `<p class="ch-empty">No source reported a record.</p>` });
+
+  /* 2. screened */
+  const taRows = reasonRows(F.excluded, 'exc');
+  add({ id: 'screened', kicker: 'Screened', title: 'Title and abstract',
+    lead: `${xofy(st.screened, st.identified, 'records screened')}; ${xofy(st.taInc, st.screened, 'passed')} and ${xofy(st.taEx, st.screened, 'were excluded')}.`, count: `${num(st.taInc)} passed`,
+    info: inf((d.screening.methods || {}).tab_screening, 'About screening'),
+    body: CHK.hbars([
+        { label: 'Identified', value: st.identified, tone: 'mut' },
+        { label: 'Screened', value: st.screened, of: st.identified, tone: 'acc', note: st.dup ? `${num(st.dup)} duplicates removed` : '' },
+        { label: 'Passed', value: st.taInc, of: st.screened, tone: 'inc', note: st.taEx ? `${num(st.taEx)} excluded` : '' }], { label: 'Identified, screened, passed', max: st.identified })
+      + (taRows.length ? CHK.hbars(taRows.map(r => ({ ...r, of: st.taEx })), { label: 'Reasons for exclusion at title and abstract', max: st.taEx }) + `<p class="ch-cap">Reasons for exclusion at title and abstract: ${xofy(sumRows(taRows), st.taEx, 'excluded records')}.</p>` : '') });
+
+  /* 3. retrieved */
+  const retrieved = Math.max(0, (st.sgt || 0) - (st.nrt || 0));
+  const nrRows = desc(Object.entries(FT.not_retrieved_reasons || {}).filter(([, n]) => n > 0).map(([k, n]) => ({ label: k, value: n, of: st.nrt, tone: 'exc' })));
+  if (FT.stage_run || st.sgt) add({ id: 'retrieved', kicker: 'Retrieved', title: 'Getting the full texts',
+    lead: `${xofy(st.sgt, st.taInc, 'sought')}; ${xofy(retrieved, st.sgt, 'retrieved')}; ${xofy(st.nrt, st.sgt, 'not retrieved')}.`, count: `${num(retrieved)} retrieved`,
+    body: CHK.hbars([
+        { label: 'Passed', value: st.taInc, tone: 'mut' },
+        { label: 'Sought', value: st.sgt, of: st.taInc, tone: 'acc', note: st.nsg ? `${num(st.nsg)} not sought` : '' },
+        { label: 'Retrieved', value: retrieved, of: st.sgt, tone: 'inc', note: st.nrt ? `${num(st.nrt)} not retrieved` : '' }], { label: 'Sought and retrieved', max: st.taInc })
+      + (nrRows.length ? CHK.hbars(nrRows, { label: 'Why records were not retrieved', max: st.nrt }) : '') });
+
+  /* 4. assessed */
+  if (FT.stage_run || st.ass) {
+    const ftRows = reasonRows(FT.excluded, 'exc').map(r => ({ ...r, of: st.ftEx }));
+    add({ id: 'assessed', kicker: 'Assessed', title: 'Reading in full',
+      lead: `${xofy(st.ass, retrieved, 'assessed')}; ${xofy(st.ftEx, st.ass, 'excluded')} and ${xofy(st.inc, st.ass, 'included')}${st.pen ? `; ${num(st.pen)} still pending` : ''}.`, count: `${num(st.ass)} assessed`,
+      body: CHK.hbars([
+          { label: 'Assessed', value: st.ass, of: retrieved, tone: 'acc' },
+          { label: 'Included', value: st.inc, of: st.ass, tone: 'inc' },
+          { label: 'Excluded', value: st.ftEx, of: st.ass, tone: 'exc' }], { label: 'Assessed, included, excluded', max: retrieved })
+        + (ftRows.length ? CHK.hbars(ftRows, { label: 'Reasons for exclusion at full text', max: st.ftEx }) : '') });
+  }
+
+  /* 5. where every record ended */
+  const TONE = { duplicate: 'mut', ta_excluded: 'exc', ft_excluded: 'exc', ta_pending: 'l-core', ft_pending: 'l-core', not_sought: 'dim', not_retrieved: 'dim', included: 'inc' };
+  const endRows = (d.flow.groups || []).filter(g => g.n > 0).map(g => ({ label: g.label || FATE[g.key] || g.key, value: g.n, of: d.flow.groups_sum, tone: TONE[g.key] || 'mut', note: '' }));
+  add({ id: 'included', kicker: 'Included', title: 'Where every record ended',
+    lead: `${xofy(st.inc, d.flow.groups_sum, 'records ended as included papers')}.`, count: `${num(st.inc)} included`,
+    info: inf((d.flow.methods || {}).fates, 'About the end groups'),
+    body: (endRows.length ? CHK.hbars(endRows, { label: 'Final fate of every record', max: d.flow.groups_sum }) : `<p class="ch-empty">No record has a fate yet.</p>`) + goWhere });
+
+  /* 6. how the screening held up */
+  const rc = d.screening.ranked_curve || {}, pts = rc.points || [];
+  const two = (d.screening.two_screeners || []).filter(t => t && t.n > 0);
+  if (pts.length || two.length) add({ id: 'quality', kicker: 'Screening quality', title: 'Did the ranking and the readers hold up',
+    lead: pts.length ? `${xofy(rc.included_total, rc.screened || pts.length, 'records were included')}; ${Object.keys(rc.shares || {}).map(k => `${Math.round(100 * (rc.shares[k] || 0))}% of inclusions sit in the first ${k}% of the ranked records`).slice(0, 2).join(', and ')}.` : `${num(two.length)} agreement checks.`,
+    count: pts.length ? `${num(pts.length)} records ranked` : `${num(two.length)} checks`,
+    info: inf(H.GLOSSARY.rank ? esc(H.GLOSSARY.rank[1]) : '', 'About the ranked order'),
+    body: (pts.length ? CHK.slot('curve', 'Inclusions found against records screened') : '')
+      + (two.length ? CHK.hbars(two.map(t => ({ label: `${H.pretty(t.stage)} · ${H.pretty(t.phase)}`, value: t.agree, of: t.n, tone: 'inc', note: t.kappa == null ? '' : `kappa ${t.kappa.toFixed(2)}` })), { label: 'Agreement of the two screeners' }) : '') });
+
+  /* 7. over time */
+  const RPL = (d.journeys || {}).replay || {}, hist = RPL.hist || {}, stages = (RPL.stages || []).filter(k => hist[k]);
+  const days = RPL.days || 0, t0 = RPL.t0 || 0;
+  const SER = ['acc', 'inc', 'l-core', 'l-benchmark', 'l-applied', 'l-adjacent', 'exc', 'l-background', 'seq-3'];
+  const series = stages.map((k, i) => ({ key: k, label: H.pretty(k), tone: SER[i % SER.length], values: hist[k] }));
+  const perDay = Array.from({ length: days }, (_, i) => series.reduce((a, s) => a + (s.values[i] || 0), 0));
+  if (days && series.length) {
+    const top = perDay.indexOf(Math.max(...perDay)), total = perDay.reduce((a, b) => a + b, 0);
+    add({ id: 'time', kicker: 'Over time', title: 'When the records moved',
+      lead: `${num(total)} stage entries over ${num(days)} days; the busiest day was ${dayFmt(t0 + top * 86400)} (${num(perDay[top])}).`, count: `${num(days)} days`,
+      info: inf((d.journeys.methods || {}).replay, 'About the replay'),
+      body: CHK.slot('days', 'Records entering each stage, per day') + CHK.legend(series.map(s => ({ label: s.label, tone: s.tone, n: s.values.reduce((a, b) => a + b, 0) }))) });
+  }
+
+  p.innerHTML = `<div class="fpane" id="fl-story"><p class="meta">${num(chs.length)} chapters, from the search to the end groups. Whole-pass figures: no scope applies here.</p>`
+    + CHK.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CHK.chapter).join('') + '</div>';
+  const view = CHK.mount(p.querySelector('#fl-story'), { tip: H.tip, draw: {
+    curve: w => CHK.line({ width: w, points: pts, xMax: pts.length, yMax: rc.included_total, unit: 'included so far', xUnit: 'records screened', label: 'Inclusions found against records screened, best-ranked first',
+      ref: { y1: rc.included_total }, notes: Object.keys(rc.shares || {}).map(k => ({ x: Math.ceil(pts.length * +k / 100) - 1, label: `${Math.round(100 * (rc.shares[k] || 0))}% of inclusions in the first ${k}% of records` })) }),
+    days: w => CHK.columns({ width: w, label: 'Records entering each stage, per day', unit: 'stage entries', cats: perDay.map((_, i) => ({ label: dayFmt(t0 + i * 86400), long: dayFmt(t0 + i * 86400) })), series }) } });
+  p.querySelectorAll('[data-goto]').forEach(b => { b.onclick = () => showTab(b.dataset.goto); });
+  cleanup = () => view.destroy();
+}
 
 /* ================= tab 1: where the records went ================= */
 function nodeModel() {
