@@ -31,7 +31,7 @@ const LAYERS = [
   ['core','Core','--l-core'],['benchmark','Benchmark','--l-benchmark'],['applied','Applied','--l-applied'],
   ['adjacent','Adjacent','--l-adjacent'],['background','Background','--l-background'],['off-topic','Off-topic','--l-off'],['unlayered','Unlayered','--l-unlayered'],
 ];
-const FIELDS = [['technique','Technique'],['architecture','Architecture'],['span','Automated span'],['human','Human role']];
+const FIELDS = [['technique','Field'],['architecture','Field'],['span','Field'],['human','Field']]; /* generic until the payload names the project's own (RF.fields) */
 const humanLabel = v => (HUMAN.find(h=>h[0]===v)||[,v==null?'Not coded':pretty(v)])[1];
 const layerLabel = v => (LAYERS.find(l=>l[0]===v)||[,v])[1];
 const LABELS = {
@@ -58,23 +58,23 @@ const sum = o => Object.values(o||{}).reduce((a,b)=>a+b,0);
 const GLOSSARY = {
   included:['Included','A paper that passed every screening step: title and abstract, then full text. These are the papers the review is about.'],
   mined:['Read in full','A paper whose full text a miner has read and recorded fields for, each with the sentence it was based on. Usually close to the included set; the Flow page lists every difference by id.'],
-  miner:['Miner','An extraction agent that reads a paper and records set fields (technique, human role, …), each with a quotation from the paper. A miner records; it does not judge inclusion.'],
-  layer:['Layer','How central a paper is to the question. Core: builds an AI scientist. Benchmark: tests one. Applied: uses one in a field. Adjacent and background: related work.'],
-  human:['Human role','What part a person plays in the system, from none (fully automated) to running the physical lab steps.'],
-  technique:['Technique','The main method the system uses: several cooperating agents, an iterative loop, tree search, retrieval, and so on.'],
-  architecture:['Architecture','How the system is organised: roles for several agents, a staged pipeline, a hierarchy, tool use, a sandbox.'],
-  span:['Automated span','Which part of the research cycle the system automates on its own, from a single component to the full cycle.'],
+  miner:['Miner','An extraction agent that reads a paper and records set fields, each with a quotation from the paper. A miner records; it does not judge inclusion.'],
+  layer:['Layer','How central a paper is to the review question, on the project\'s own scale of layers: from the papers at the centre to related work.'],
+  human:['Field','One of the fields the project\'s miners record for each paper (see the Miners page).'],
+  technique:['Field','One of the fields the project\'s miners record for each paper (see the Miners page).'],
+  architecture:['Field','One of the fields the project\'s miners record for each paper (see the Miners page).'],
+  span:['Field','One of the fields the project\'s miners record for each paper (see the Miners page).'],
   cic:['Cited here','How many other papers in this review cite it. A measure of influence inside the corpus, not worldwide citations.'],
   quote:['Evidence','The sentence from the paper that the miner used to set a value. Every value carries one.'],
   prisma:['PRISMA flow','The standard way to report a systematic review: how many records were found, removed, screened, excluded (and why) and included.'],
   screened:['Screened','Records checked against the inclusion criteria, first on title and abstract, then on the full text.'],
-  duplicates:['Duplicates','The same paper found more than once (in arXiv and OpenAlex, or as two versions). Kept once.'],
+  duplicates:['Duplicates','The same paper found more than once (in two databases, or as two versions). Kept once.'],
   cap:['Rapid-review cap','To keep the review feasible, full texts were sought only for the highest-ranked records; the rest are reported as not sought, not as excluded.'],
   notretrieved:['Not retrieved','A full text was sought but no copy could be obtained (no open-access PDF, no arXiv source).'],
   criteria:['Exclusion criteria','The protocol\'s reasons to exclude a record, each with an EX-prefixed id. Each excluded record carries exactly one.'],
   protocol:['Protocol','The registered plan of the review: question, sources, criteria and stop rules. Changes are recorded as amendments.'],
   stoprule:['Stop rule','Screening of a ranked list stops after the run of consecutive exclusions the protocol sets; the unscreened rest is reported, not hidden.'],
-  dna:['Paper DNA','A strip of six colours, one per field: technique, architecture, automated span, human role, layer and half-year. Similar strips mean similar systems.'],
+  dna:['Paper DNA','A strip of colours, one per field the project\'s miners record, then layer and half-year. Similar strips mean similar papers.'],
   similar:['Similar','Papers ranked by how many field values they share with this one, plus how many cited papers they share. A plain count; no model is involved.'],
   gap:['Gap','A combination no paper has. Ranked by how many papers we would expect there if the two fields were unrelated.'],
   passA:['First reading','Pass A: a miner reads every paper in scope and records its fields with quotes.'],

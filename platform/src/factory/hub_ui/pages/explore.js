@@ -205,7 +205,7 @@ SECT.forEach(s=>{s.n=D.filter(d=>d.sec===s.key).length});
 })();
 
 /* ======================= DNA: six segments ======================= */
-const FLN=Object.fromEntries(HUB.FIELDS); /* slot -> the project's own facet label (shell payload `fields`) */
+const FLN=Object.assign({technique:'Field',architecture:'Field',span:'Field',human:'Field'},Object.fromEntries(HUB.FIELDS)); /* slot -> the project's own facet label (shell payload `fields`) */
 const ORD={technique:dist('technique').map(a=>a[0]),architecture:dist('architecture').map(a=>a[0]),span:dist('span').map(a=>a[0]),human:(()=>{const o=HUMAN.map(h=>h[0]),seen=dist('human').map(x=>x[0]);return seen.every(v=>o.includes(v))?o:seen})(),layer:RF.layer_order&&RF.layer_order.length?RF.layer_order:LAYERS.map(l=>l[0]),era:ERAS};
 const SEGS=[
  {k:'technique',l:FLN.technique,s:'Tech',get:d=>d.tech,lab:v=>pretty(v),h0:20},
@@ -286,14 +286,14 @@ root.innerHTML=`
 </div>
 <div id="xscope"></div>
 <section class="sentence card" aria-label="Sentence query">
-  <p class="sq" id="sq">Show <span data-s="t"></span> systems where the ${HUB.term('human','human')} <span data-s="h"></span>, in <span data-s="l"></span> papers, since <span data-s="s"></span>, <span data-s="r"></span> <span data-s="x"></span>.</p>
+  <p class="sq" id="sq">Show <span data-s="t"></span> papers where ${HUB.term('human',esc(FLN.human.toLowerCase()))} <span data-s="h"></span>, in <span data-s="l"></span> papers, since <span data-s="s"></span>, <span data-s="r"></span> <span data-s="x"></span>.</p>
   <p class="sq-res" id="sqres"></p>
 </section>
 <div id="sh"></div>
 <section class="stage" aria-label="Field map">
   <div class="xbar">
     <div class="seg" role="group" aria-label="View"><button data-view="rings" aria-pressed="true">Rings</button><button data-view="wall">DNA wall</button></div>
-    <div class="seg" role="group" aria-label="Colour" id="colseg"><button data-col="human">Colour: human role</button><button data-col="era">Era</button><button data-col="none">None</button></div>
+    <div class="seg" role="group" aria-label="Colour" id="colseg"><button data-col="human">Colour: ${esc(FLN.human.toLowerCase())}</button><button data-col="era">Era</button><button data-col="none">None</button></div>
     <span class="grow"></span>
     <nav class="trail" id="trail" aria-label="Trail of steps"></nav>
   </div>
@@ -319,7 +319,7 @@ const INFO_RINGS=`<b>What it shows</b> Every paper as a dot, placed by how centr
 <p><span class=k>How to read it.</span> Rings are the ${HUB.term('layer','layer')}, core at the centre (${ringN}; the outer rings hold background, off-topic and unlayered papers, each on its own ring). A dot with a dashed halo is a paper the researcher moved to its layer by hand, whatever the miner said. Sectors are the technique, widest where there are most papers. Inside a sector the angle is the publication month, ${mLabel(0)} to ${mLabel(NM-1)}, older to newer clockwise; the distance within a ring is jitter and means nothing. Size is ${HUB.term('cic','how often other papers here cite it')}; colour follows the buttons above. Faded dots are papers the sentence leaves out. Zooming adds detail: dots, then titles, then cards with month and role, then cards with the first evidence ${HUB.term('quote','quote')}.</p>
 <p><span class=k>How it's computed.</span> ${XM.rings||''}</p>`;
 const INFO_WALL=`<b>What it shows</b> One row per matching paper, with its ${HUB.term('dna','DNA')}: six coloured squares, one per field.
-<p><span class=k>How to read it.</span> The squares are technique, architecture, automated span, human role, layer and half-year, left to right. Click a column name to sort; click again to reverse. Hover a square for its value; the key below the header lists the colours.</p>
+<p><span class=k>How to read it.</span> The squares are ${esc([FLN.technique,FLN.architecture,FLN.span,FLN.human].map(x=>x.toLowerCase()).join(', '))}, layer and half-year, left to right. Click a column name to sort; click again to reverse. Hover a square for its value; the key below the header lists the colours.</p>
 <p><span class=k>How it's computed.</span> ${XM.wall||''}</p>`;
 const INFO_TRAY=`<b>What it shows</b> Up to four pinned papers side by side: DNA, every field with its evidence quote, and shared citations.
 <p><span class=k>How to read it.</span> Rows that differ between papers are marked with ≠ and shown in bold. Press P over a paper, or use Pin, to add it. "Similar to this" ranks all papers against one pinned paper.</p>
@@ -370,7 +370,7 @@ function pickSlot(key,v){
   if(key==='r'){ST.r=v;commit(`direction: ${v==='in'?'citing':'cited by'}`,true)}
   else{ST[key]=v;
     const lab=key==='x'?(v?'“'+DB.get(v).title.slice(0,28)+'”':'any paper'):(v===''?SLOT[key].any:SLOT[key].label(v));
-    const nm={t:'technique',h:'human role',l:'layer',s:'since',x:(ST.r==='in'?'citing':'cited by')}[key];
+    const nm={t:'technique',h:FLN.human.toLowerCase(),l:'layer',s:'since',x:(ST.r==='in'?'citing':'cited by')}[key];
     commit(`${nm}: ${lab}`,true)}
   if(was!==ST[key]||key==='r')refresh();
 }
@@ -589,7 +589,7 @@ function drawCard(d,b,tl,ql,qf,big,pinSet){
   const dna={x:x+12,y:yy,w:SEGS.length*14,h:8};
   SEGS.forEach((s,i)=>{ctx.fillStyle=segColor(s.k,s.get(d));ctx.beginPath();ctx.roundRect(dna.x+i*14,yy,13,8,2);ctx.fill()});
   yy+=8;
-  if(ql.length){yy+=14;ctx.font=`500 10.5px ${FU}`;ctx.fillStyle=CL.dim;ctx.fillText('Evidence · '+({technique:'technique',architecture:'architecture',span:'span',human:'human role'}[qf]||''),x+12,yy);
+  if(ql.length){yy+=14;ctx.font=`500 10.5px ${FU}`;ctx.fillStyle=CL.dim;ctx.fillText('Evidence · '+({technique:FLN.technique.toLowerCase(),architecture:FLN.architecture.toLowerCase(),span:FLN.span.toLowerCase(),human:FLN.human.toLowerCase()}[qf]||''),x+12,yy);
     ctx.font=`italic 400 12.5px ${FD}`;ctx.fillStyle=CL.mut;yy+=3;for(const l of ql){yy+=16;ctx.fillText(l,x+12,yy)}}
   cardRects.push({d,x,y,w,h,pin:pb,dna});
 }

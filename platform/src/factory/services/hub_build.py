@@ -293,6 +293,7 @@ def build_shell(ctx: HubContext, *, with_abstracts: bool = True) -> dict[str, An
         [index[a], index[b]] for a, b in ctx.graph.edges if a in index and b in index and a != b
     )
     sets = d.sets
+    shell_facets = facet_shell(ctx.project)
     return {
         "slug": ctx.project.paths.slug,
         "generated": ctx.project.clock.now().isoformat(timespec="seconds"),
@@ -315,9 +316,16 @@ def build_shell(ctx: HubContext, *, with_abstracts: bool = True) -> dict[str, An
         "cites": cites,
         "dna_dims": list(EXPLORE_DIMS),
         "abstract_chars": SHELL_ABSTRACT_CHARS,
-        "glossary": {k: list(v) for k, v in sorted(hub_ui.GLOSSARY.items())},
         "labels": dict(sorted(facet_labels(ctx.project).items())),
-        **facet_shell(ctx.project),
+        **shell_facets,
+        "glossary": {
+            k: list(v)
+            for k, v in sorted(
+                hub_ui.project_glossary(
+                    shell_facets["facets"], sorted({w["layer"] for w in works})
+                ).items()
+            )
+        },
     }
 
 
@@ -332,19 +340,16 @@ def facet_labels(project: Project) -> dict[str, str]:
 
 def facet_shell(project: Project) -> dict[str, Any]:
     """`facets` (the project's facets for every page) and `fields`, the label of each DNA slot the
-    drawer shows; `fields` is sent only where the labels are the project's own (a researcher's
-    setting, or a project whose facets stand in for the pilot's four DNA fields)."""
+    drawer shows, from the project's own facets (none where it has none)."""
     facets = hub_facets.facets_payload(project)
     profile = site_corpus.load_profile(project)
-    own = hub_facets.facet_setting(project) is not None
     fields: list[list[str]] = []
     for slot in EXPLORE_DIMS:
         dim = profile.dim(slot)
-        if dim is not None and (own or dim[0] != slot):
+        if dim is not None:
             fields.append([slot, dim[1]])
-    out: dict[str, Any] = {"facets": facets}
-    if fields:
-        out["fields"] = fields
+    # Always sent: an empty list means the project has no such fields (the drawer shows none).
+    out: dict[str, Any] = {"facets": facets, "fields": fields}
     return out
 
 

@@ -18,10 +18,10 @@ import hashlib
 import html
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from importlib import resources
-from typing import Final
+from typing import Any, Final
 
 from factory.services.hub_mining import GAP_VALUES
 
@@ -409,6 +409,12 @@ ASSETS: Final[dict[str, tuple[str, str]]] = {
     ),
 }
 
+_SLOT_TEXT: Final = (
+    "One of the fields the project's miners record for each paper (see the Miners page)."
+)
+_SLOTS: Final = ("technique", "architecture", "span", "human")
+"""The four glossary keys the Explore strip and the lenses read, in the order of the strip."""
+
 # Plain definitions behind dotted terms. Key: (short title, definition).
 GLOSSARY: Final[dict[str, tuple[str, str]]] = {
     "included": (
@@ -424,35 +430,18 @@ GLOSSARY: Final[dict[str, tuple[str, str]]] = {
     ),
     "miner": (
         "Miner",
-        "An extraction agent that reads a paper and records set fields (technique, human "
-        "role, …), each with a quotation from the paper. A miner records; it does not "
-        "judge inclusion.",
+        "An extraction agent that reads a paper and records set fields, each with a "
+        "quotation from the paper. A miner records; it does not judge inclusion.",
     ),
     "layer": (
         "Layer",
-        "How central a paper is to the question. Core: builds an AI scientist. Benchmark: "
-        "tests one. Applied: uses one in a field. Adjacent and background: related work.",
+        "How central a paper is to the review question, on the project's own scale of layers: "
+        "from the papers at the centre to related work.",
     ),
-    "human": (
-        "Human role",
-        "What part a person plays in the system, from none (fully automated) to running "
-        "the physical lab steps.",
-    ),
-    "technique": (
-        "Technique",
-        "The main method the system uses: several cooperating agents, an iterative loop, "
-        "tree search, retrieval, and so on.",
-    ),
-    "architecture": (
-        "Architecture",
-        "How the system is organised: roles for several agents, a staged pipeline, a "
-        "hierarchy, tool use, a sandbox.",
-    ),
-    "span": (
-        "Automated span",
-        "Which part of the research cycle the system automates on its own, from a single "
-        "component to the full cycle.",
-    ),
+    "human": ("Field", _SLOT_TEXT),
+    "technique": ("Field", _SLOT_TEXT),
+    "architecture": ("Field", _SLOT_TEXT),
+    "span": ("Field", _SLOT_TEXT),
     "cic": (
         "Cited here",
         "How many other papers in this review cite it. A measure of influence inside the "
@@ -474,8 +463,7 @@ GLOSSARY: Final[dict[str, tuple[str, str]]] = {
     ),
     "duplicates": (
         "Duplicates",
-        "The same paper found more than once (in arXiv and OpenAlex, or as two versions). "
-        "Kept once.",
+        "The same paper found more than once (in two databases, or as two versions). Kept once.",
     ),
     "cap": (
         "Rapid-review cap",
@@ -504,8 +492,8 @@ GLOSSARY: Final[dict[str, tuple[str, str]]] = {
     ),
     "dna": (
         "Paper DNA",
-        "A strip of six colours, one per field: technique, architecture, automated span, "
-        "human role, layer and half-year. Similar strips mean similar systems.",
+        "A strip of colours, one per field the project's miners record, then layer and "
+        "half-year. Similar strips mean similar papers.",
     ),
     "similar": (
         "Similar",
@@ -538,6 +526,55 @@ GLOSSARY: Final[dict[str, tuple[str, str]]] = {
         + ") instead of a finding.",
     ),
 }
+
+
+def project_glossary(
+    facets: Sequence[Mapping[str, Any]], layers: Sequence[str]
+) -> dict[str, tuple[str, str]]:
+    """GLOSSARY with the project's own wording where its data has some.
+
+    `facets` are the payload facets (`key`, `label`, `description`, Month last); `layers` the layer
+    names its works carry. The four slot terms take the label and description of the facet at their
+    place (the facet with their own key, else the first facets in order); the miner, layer and strip
+    terms name the project's facets and layers. Anything the project does not have keeps the generic
+    text, so no other project's topic appears."""
+    own = [f for f in facets if f.get("key") != "year"]
+    keys = [str(f["key"]) for f in own]
+    by_key = {str(f["key"]): f for f in own}
+    aliases = {} if any(k in keys for k in _SLOTS) else dict(zip(_SLOTS, keys, strict=False))
+    out = dict(GLOSSARY)
+    labels: list[str] = []
+    for slot in _SLOTS:
+        facet = by_key.get(aliases.get(slot, slot))
+        if facet is None:
+            continue
+        label = str(facet.get("label") or slot)
+        labels.append(label)
+        desc = str(facet.get("description") or "").strip()
+        out[slot] = (label, desc or f"A field the project's miners record for each paper: {label}.")
+    if own:
+        names = ", ".join(str(f.get("label") or f["key"]).lower() for f in own[:3])
+        out["miner"] = (
+            "Miner",
+            f"An extraction agent that reads a paper and records set fields ({names}, …), each "
+            "with a quotation from the paper. A miner records; it does not judge inclusion.",
+        )
+    if labels:
+        out["dna"] = (
+            "Paper DNA",
+            f"A strip of colours, one per field: {', '.join(x.lower() for x in labels)}, layer "
+            "and half-year. Similar strips mean similar papers.",
+        )
+    named = [x for x in layers if x and x != "unlayered"]
+    if named:
+        out["layer"] = (
+            "Layer",
+            "How central a paper is to the review question, on this project's own scale: "
+            + ", ".join(named)
+            + ".",
+        )
+    return out
+
 
 # Human label for a coded value (one term per concept, shared with the pages).
 LABELS: Final[dict[str, str]] = {

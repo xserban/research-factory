@@ -292,10 +292,14 @@ def test_shell_and_explore_payloads_carry_facets_labels_and_slot_fields(arch: Pr
     assert sorted(v[0] for v in cells.values() if v) == ["linear", "mlp"]
 
 
-def test_pilot_shell_keeps_its_four_fields_unless_the_researcher_sets_facets(
-    base: Project,
-) -> None:
-    assert "fields" not in hb.facet_shell(base)
+def test_pilot_shell_names_its_four_fields_from_its_own_facets(base: Project) -> None:
+    """The shared shell script carries no field names; every project's payload names its own."""
+    assert hb.facet_shell(base)["fields"] == [
+        ["technique", "Technique"],
+        ["architecture", "Architecture"],
+        ["span", "Automated span"],
+        ["human", "Human position"],
+    ]
 
 
 def test_derived_category_names_label_the_values(base: Project, agent: Actor) -> None:

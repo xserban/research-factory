@@ -40,8 +40,8 @@ METHODS: dict[str, str] = {
         "support. A page is stale when the rows of its scope changed after it was written."
     ),
     "scopes": (
-        "The scopes are the whole corpus plus each technique, lifecycle stage and field of science "
-        "that appears in the coded works. The number is how many papers the page would cover, "
+        "The scopes are the whole corpus plus each value of the coded fields that "
+        "appears in the coded works. The number is how many papers the page would cover, "
         "counted from the same rows the page brief uses."
     ),
     "coverage": (

@@ -191,7 +191,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     adopt: '<svg viewBox="0 0 56 34"><g>' + [0, 1, 2].flatMap(r => [0, 1, 2, 3, 4].map(c => `<rect x="${3 + c * 10.4}" y="${2 + r * 10.4}" width="9" height="9" opacity="${c < r ? .1 : (.3 + c * .12).toFixed(2)}"/>`)).join('') + '</g></svg>',
   };
   const LENSES = [
-    ['matrix', 'Design space'], ['assoc', 'What goes together'], ['chains', 'How systems are built'], ['constellation', 'Lineage'],
+    ['matrix', 'Design space'], ['assoc', 'What goes together'], ['chains', 'How papers are built up'], ['constellation', 'Lineage'],
     ['time', 'Trends'], ['adopt', 'Technique adoption'], ['icicle', 'Taxonomy'], ['wall', 'Evidence'], ['swarm', 'Influence'],
     ['results', 'Results by stage'], ['rate', 'Citation rate'],
   ];
@@ -327,7 +327,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     const biggest = cols.map(c => c.filter(x => x.name !== REST && x.name !== NC)[0]);
     const topLinks = C.links.map(l => [...l].sort((a, b) => b[2] - a[2])[0]);
     return {
-      title: 'How systems are built',
+      title: 'How papers are built up',
       info: infoPanel(`How the papers’ fields line up, from ${lcFirst(FLD.technique)} through to ${lcFirst(FLD.human)}.`,
         `Each paper is one path through four columns: ${FNAME.technique}, ${FNAME.architecture}, ${FNAME.span} and ${FNAME.human}. Band and node widths show how many papers share a step. Hover a node or band to trace it, click to list its papers. “Rest” pools the less common values.`,
         `${methodsText('chains')} ${fmt(C.n)} papers.`),
@@ -820,7 +820,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
         return col.length ? `<div><p class="ch-sub">${esc(dimName(d))}</p>${CHK.hbars(col.map(([name, n]) => ({ label: lab(d, name), value: n, of: C.n, tone: 'acc' })), { label: `Papers by ${dimName(d).toLowerCase()}`, max: C.n, unit: 'papers' })}</div>` : '';
       }).filter(Boolean);
       if (!parts.length) return null;
-      return { kicker: 'How systems are built', title: 'The steps of a typical design', lens: 'chains',
+      return { kicker: 'How papers are built up', title: 'The steps of a typical design', lens: 'chains',
         lead: leadOf('chains', `${num(C.n)} papers, followed through ${num(C.dims.length)} fields: ${C.dims.map(d => dimName(d).toLowerCase()).join(', ')}.`),
         count: `${num(C.dims.length)} fields`, ...infoFor('chains', 'About the design chains'),
         body: parts.join('') + `<p class="ch-cap">The five most common values of each field (not the pooled “rest” and not the papers without a value).</p>` + whole() };
