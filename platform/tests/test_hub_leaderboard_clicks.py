@@ -81,7 +81,7 @@ def test_scope_hides_baseline_rows_in_the_page_and_ranking_matches_the_service(
     src = page.read_text(encoding="utf-8")
     head, _, tail = src.rpartition("</body>")
     page.write_text(head + DRIVER + "</body>" + tail, encoding="utf-8")
-    dom = run_chromium(f"file://{page}", tmp_path, wait_ms=20000)
+    dom = run_chromium(f"file://{page}#tab=tables", tmp_path, wait_ms=20000)
     start = dom.find('<pre id="lbout">')
     assert start >= 0, dom[:800]
     body = dom[start + len('<pre id="lbout">') :]
