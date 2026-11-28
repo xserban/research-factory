@@ -1,4 +1,4 @@
-/* Findings page: eight finding cards, the research cycle, openness, claims by validation.
+/* Findings page: the finding cards, the stage section, openness, claims by validation.
    Payloads: shell, findings (services/hub_findings.py). Every number and sentence is read from the payload. */
 HUB.load(['shell', 'findings']).then(d => {
   const H = HUB.init(d.shell);
@@ -153,8 +153,10 @@ HUB.load(['shell', 'findings']).then(d => {
   document.head.appendChild(st);
 
   /* ---------- small helpers ---------- */
-  H.GLOSSARY.stage = ['Stage', 'One step of the research cycle: reading the literature, forming a hypothesis, designing and running experiments, analysing results, writing and checking the paper.'];
-  H.GLOSSARY.automated = ['Automated', 'The system does this stage on its own. Stages where a person does the work, or that the paper only mentions, are not counted.'];
+  /* The stage section's own wording comes from the payload (`cycle.vocab`), present only when the project has the stage miner. */
+  const V = ORIG.cyc.vocab || {};
+  if (V.stage) H.GLOSSARY.stage = ['Stage', V.stage];
+  if (V.automated) H.GLOSSARY.automated = ['Automated', V.automated];
   H.GLOSSARY.core = ['Core papers', 'The papers at the centre of the review (layer: core). Technique miners were run on these only.'];
   const RELCOL = { released: '--inc', partial: '--h-feedback', promised: '--h-none', no: '--exc', ns: '--h-null', other: '--line' };
   const pctN = (a, b) => b ? Math.round(100 * a / b) : 0;
@@ -209,7 +211,7 @@ HUB.load(['shell', 'findings']).then(d => {
       case 'full_lifecycle':
         m.chart = distWaffle(c, pretty);
         if (ex.alternative) m.line += ` · most common alternative: ${pretty(ex.alternative.value)} (${fmt(ex.alternative.n)})`;
-        m.list.tag = () => 'Full research cycle'; break;
+        m.list.tag = () => c.title; break;
       case 'least_automated_stage': {
         const ss = cyc.stages || [], max = Math.max(1, ...ss.map(s => on ? s.automated : (s.share || 0)));
         m.rows = ss.map(s => ({ l: s.label.split(/ and | /)[0], full: s.label, v: on ? s.automated : (s.share || 0), txt: on ? fmt(s.automated) : pctN(s.automated, s.of) + '%', hi: !on && s.stage === ex.stage, ids: s.ids, quotes: s.quotes, tag: () => 'Automates it' }));
@@ -336,9 +338,9 @@ HUB.load(['shell', 'findings']).then(d => {
     const stages = (cyc.stages || []).filter(s => s.of > 0);
     if (stages.length) {
       const best = stages.slice().sort((a, b) => b.automated - a.automated)[0];
-      add({ id: 'cycle', kicker: 'The research cycle', title: 'How far each stage is automated',
+      add({ id: 'cycle', kicker: V.title || 'Stages', title: V.title ? 'How far each stage is automated' : 'How many papers cover each stage',
         lead: `${on && !cyc._of ? `${num(best.automated)} papers in scope automate ${best.label.toLowerCase()}, the most of any stage` : `${xofy(best.automated, best.of, 'papers')} automate ${best.label.toLowerCase()}, the most of any stage`}.`,
-        count: `${num(stages.length)} stages`, info: info(stagesInfo, 'About the research cycle'),
+        count: `${num(stages.length)} stages`, info: info(stagesInfo, 'About the stage section'),
         body: CHK.hbars(stages.map(s => ({ label: s.label, value: s.automated, of: on && !cyc._of ? undefined : s.of, tone: 'acc' })), { label: 'Papers that automate each stage' }) });
     }
     const all = (opn.groups || []).find(g => g.key === 'all');
@@ -369,7 +371,7 @@ HUB.load(['shell', 'findings']).then(d => {
 
   /* ---------- render ---------- */
   let TOP = 1;
-  const stagesInfo = `<b>What it shows</b>The seven stages of a research project, and how far the systems in this review automate each.<p><span class=k>How to read it.</span> Colour is the share of papers that do the stage on their own, from pale (few) to strong (many). Select a stage for the techniques used in it.</p><p><span class=k>How it’s computed.</span> ${esc(F.methods.cycle || '')}</p>`;
+  const stagesInfo = `<b>What it shows</b>The ${(ORIG.cyc.stages || []).length ? fmt(ORIG.cyc.stages.length) + ' ' : ''}stages the review records, and ${esc(V.what || 'how many papers cover each')}.<p><span class=k>How to read it.</span> Colour is the share of papers that do the stage on their own, from pale (few) to strong (many). Select a stage for the techniques used in it.</p><p><span class=k>How it’s computed.</span> ${esc(F.methods.cycle || '')}</p>`;
   const cardHtml = c => {
     const m = M.get(c.rule);
     if (!c.available) return `<article class="fc na" data-f="${esc(c.rule)}"><div class="top"><div class="big">–</div>${info(`<b>How this is computed</b>${esc(c.how)}`, 'How this number is computed')}</div><p class="say">${esc(c.title || pretty(c.rule))}</p><p class="say" style="font-size:var(--t-s)">Not enough data yet</p></article>`;
@@ -390,7 +392,7 @@ HUB.load(['shell', 'findings']).then(d => {
       return;
     }
     if (ST.tab === 'story') {
-      main.innerHTML = `<div class="fp">${header({ level: 1, title: 'Findings', infoHtml: `<b>What it shows</b>What the review has found so far, told as chapters: one for each finding, then the research cycle, openness, and claims against validation.<p><span class=k>How it’s computed.</span> ${esc(F.methods.cards || '')}</p>` })}
+      main.innerHTML = `<div class="fp">${header({ level: 1, title: 'Findings', infoHtml: `<b>What it shows</b>What the review has found so far, told as chapters: one for each finding, then the ${esc((V.title || 'Stages').replace(/^The /, '').toLowerCase())}, openness, and claims against validation.<p><span class=k>How it’s computed.</span> ${esc(F.methods.cards || '')}</p>` })}
       ${tabSeg()}<div id="fscope" style="margin-top:10px"></div><div id="fstory"></div>
       <footer class="foot">Papers, counts and sets ${info(H.SETS_NOTE, 'About the paper counts')}</footer></div>`;
       SCOPE.renderLine(document.getElementById('fscope'), SRES, { onToggle: () => render() });
@@ -408,7 +410,7 @@ HUB.load(['shell', 'findings']).then(d => {
     <div class="fgrid" id="fg">${cards.map(cardHtml).join('')}</div>
 
     <section id="cycle">
-      ${header({ title: 'The research cycle', sub: 'How far systems automate each stage, and with which techniques.', infoHtml: stagesInfo })}
+      ${header({ title: V.title || 'Stages', sub: V.sub || 'How many papers cover each stage, and with which techniques.', infoHtml: stagesInfo })}
       ${stages.length ? `<div class="cyc" id="cyc">${stages.map((s, i) => { const tp = (s.techniques || []).filter(t => t.n).slice(0, 3);
         return `<button type="button" class="stg" data-s="${esc(s.stage)}" aria-pressed="false" data-tip="${esc(s.label)}: ${on ? fmt(s.automated) + ' papers in scope automate it' : fmt(s.automated) + ' of ' + fmt(s.of) + ' papers automate it'}">
           <span class="band" style="background:color-mix(in srgb,var(--seq-4) ${Math.round(Math.min(1, (s.share || 0) / TOP) * 100)}%,var(--seq-1))"></span>

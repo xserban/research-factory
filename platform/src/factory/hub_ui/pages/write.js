@@ -35,7 +35,8 @@ const WORKS = new Map((d.shell.works || []).map(w => [w.id, w]));
 const TABS = [['synthesis', 'Synthesis pages'], ['bibliography', 'Bibliography'], ['prisma', 'PRISMA diagram'], ['wiki', 'Wiki vault']];
 const ST = {tab: 'synthesis', page: '', year: '', q: '', sort: 'year', rev: false};
 const STATE = {checked: 'Checked', flagged: 'Flagged', stale: 'Stale', none: 'No page yet'};
-const KIND = {overview: 'Whole corpus', technique: 'Technique', stage: 'Lifecycle stage', field: 'Field of science'};
+/* a scope kind is named by the project's own facet (`coverage.kind_labels`, from the facets), else generically */
+const KIND = {overview: 'Whole corpus', technique: 'Technique', stage: 'Stage', field: 'Field', ...((W.coverage || {}).kind_labels || {})};
 const pageById = new Map((W.pages || []).map(p => [p.page_id, p]));
 const readHash = () => { const p = HUB.hash.get();
   ST.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : 'synthesis';

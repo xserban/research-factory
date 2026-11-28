@@ -55,25 +55,27 @@ mark{background:var(--acc-soft);color:var(--fg);border-radius:2px;box-shadow:0 0
 </style>`);
 
 /* ---------- data prep ---------- */
-/* The pilot's own display of its facets (group, glossary key, plain definition), kept as the fallback for its keys so
-   its page is unchanged; every other facet comes from the payload (`C.dims`: label, description from the miner spec). */
-const LEG = [ // key, label, group, glossary key, plain definition
+/* How each facet is grouped on the page: its key, its group and its glossary key. Labels and definitions are never typed
+   here: they come from the payload (`C.dims`: the project's own label and the miner spec's description), with a generic
+   text for a facet that has no description. A project with other facets gets them in the last group (`FACETS`). */
+const LEG = [ // key, label (the payload's), group, glossary key, plain definition
  ['layer','Layer','Paper','layer'],['year','Year','Paper',0,'Year the paper was published.'],
- ['field','Field of science','Paper',0,'The scientific field the system is applied to.'],['data','Data','Paper',0,'The kind of data the system works on.'],
+ ['field','Field','Paper',0],['data','Data','Paper',0],
  ['technique','Technique','System','technique'],['architecture','Architecture','System','architecture'],
- ['human','Human role','Human & process','human'],['process','Process','Human & process',0,'The shape of the research process the system follows.'],
- ['span','Automated span','Human & process','span'],['assess','Idea assessment','Human & process',0,'How the system judges the ideas it produces.'],
- ['stage','Lifecycle stage','Human & process',0,'Stages of the research cycle a paper covers. A paper can cover several.'],
- ['evaluation','Evaluation','Evaluation',0,'How the system is evaluated.']];
+ ['human','Human','Process','human'],['process','Process','Process',0],
+ ['span','Span','Process','span'],['assess','Assessment','Process',0],
+ ['stage','Stage','Process',0,'The stages of the process a paper covers, as the project’s stage miner records them. A paper can cover several.'],
+ ['evaluation','Evaluation','Evaluation',0]];
+const GENERIC_DEF = 'A categorical field of one of the project’s miners.';
 const LEGK = Object.fromEntries(LEG.map(x => [x[0], x]));
 const dsrc = Object.fromEntries(C.dims.map(x => [x.key, x]));
 const HAS_STAGES = W.some(w => w.stages && w.stages.length);
 const FACETS = 'Project facets';
 const DD = [
  ...LEG.filter(x => x[0] === 'layer' || x[0] === 'year' || (x[0] === 'stage' ? HAS_STAGES : dsrc[x[0]]))
-   .map(x => dsrc[x[0]] && dsrc[x[0]].renamed && x[0] !== 'year' ? [x[0], dsrc[x[0]].label, ...x.slice(2)] : x),
- ...C.dims.filter(x => !LEGK[x.key]).map(x => [x.key, x.label, FACETS, 0, x.description || 'A categorical field of one of the project’s miners.'])];
-const GROUPS = ['Paper', 'System', 'Human & process', 'Evaluation', FACETS].filter(g => DD.some(x => x[2] === g)), DIM = Object.fromEntries(DD.map(x => [x[0], x]));
+   .map(x => dsrc[x[0]] && x[0] !== 'year' && x[0] !== 'layer' ? [x[0], dsrc[x[0]].label, x[2], x[3], dsrc[x[0]].description || GENERIC_DEF] : x),
+ ...C.dims.filter(x => !LEGK[x.key]).map(x => [x.key, x.label, FACETS, 0, x.description || GENERIC_DEF])];
+const GROUPS = ['Paper', 'System', 'Process', 'Evaluation', FACETS].filter(g => DD.some(x => x[2] === g)), DIM = Object.fromEntries(DD.map(x => [x[0], x]));
 /* The pilot's slots (technique, field, architecture, span, human) stand for the project's own first facets when it has none of them. */
 const FK = C.dims.filter(x => x.key !== 'year').map(x => x.key), PK = (k, i) => dsrc[k] ? k : (FK[i] || '_none');
 const K_TECH = PK('technique', 0), K_ARCH = PK('architecture', 1), K_SPAN = PK('span', 2), K_HUM = PK('human', 3), K_FIELD = PK('field', 4);
@@ -304,7 +306,7 @@ function wireLineage(ws) {
     draw(c.he); openWork(slugMap.get(s)); });
 }
 function viewGraph() {
-  return `<div class="gwrap"><div class="gtog">${[K_TECH, K_FIELD, K_HUM].filter(k => DIM[k]).map(k => [k, DIM[k][1]]).concat([['stage','Lifecycle stage'],['cites','Citations']]).map(([k, l]) => `<button type="button" class="chip" data-g="${esc(k)}" aria-pressed="${GD.has(k)}">${esc(l)}</button>`).join('')}<span class="meta">Drag, scroll to zoom, click a paper</span></div><canvas></canvas></div>`;
+  return `<div class="gwrap"><div class="gtog">${[K_TECH, K_FIELD, K_HUM].filter(k => DIM[k]).map(k => [k, DIM[k][1]]).concat([['stage', (DIM.stage || [])[1] || 'Stage'],['cites','Citations']]).map(([k, l]) => `<button type="button" class="chip" data-g="${esc(k)}" aria-pressed="${GD.has(k)}">${esc(l)}</button>`).join('')}<span class="meta">Drag, scroll to zoom, click a paper</span></div><canvas></canvas></div>`;
 }
 let gstop = null;
 function wireGraph(ws) {
@@ -394,8 +396,8 @@ function detailHTML(w) {
   <h3 class="h3">Structured summary</h3>${Object.keys(s).length ? SUMF.filter(([k]) => s[k]).map(([k, l]) => `<div class="kv"><b>${esc(l)}</b> ${esc(s[k].v)}${s[k].q && s[k].q !== s[k].v && !s[k].v.startsWith(s[k].q.slice(0, 30)) ? `<blockquote class="quote">“${hl(s[k].q)}” <span class="meta">${esc(s[k].a || '')}</span></blockquote>` : ''}</div>`).join('') : '<div class="meta">Not read for this paper yet.</div>'}
   <h3 class="h3">Citations within the corpus ${HUB.info(esc(citeNote()), 'About citations')} ${SCOPE.label('corpus')}</h3>
   <b class="meta">Cites</b><ul>${L(o)}</ul><b class="meta">Cited by</b><ul>${L(i)}</ul>
-  <h3 class="h3">Lifecycle stages</h3>${w.stages.map(x => `<div class="kv"><span class="tag">${esc(pretty(x.stage))}</span> <span class="meta">${esc(x.mode || '')}</span><blockquote class="quote">“${hl(x.quote)}” <span class="meta">${esc(x.anchor || '')}</span></blockquote></div>`).join('') || '<div class="meta">None recorded.</div>'}
-  <h3 class="h3">Classification</h3>${kv(w.cls)}<h3 class="h3">Process, human role, blueprint</h3>${kv(w.map)}<h3 class="h3">Descriptors</h3>${kv(w.desc)}
+  <h3 class="h3">${esc((DIM.stage || [])[1] || 'Stage')} records</h3>${w.stages.map(x => `<div class="kv"><span class="tag">${esc(pretty(x.stage))}</span> <span class="meta">${esc(x.mode || '')}</span><blockquote class="quote">“${hl(x.quote)}” <span class="meta">${esc(x.anchor || '')}</span></blockquote></div>`).join('') || '<div class="meta">None recorded.</div>'}
+  <h3 class="h3">Classification</h3>${kv(w.cls)}<h3 class="h3">Process mapping</h3>${kv(w.map)}<h3 class="h3">Descriptors</h3>${kv(w.desc)}
   <h3 class="h3">Results ${w.n_design ? `<span class="meta">${fmt(w.n_design)} rows</span>` : ''}</h3>${w.design.slice(0, 12).map(r => `<div class="kv">${esc(r.system)} · ${esc(pretty(r.stage))} · ${esc(pretty(r.approach))} <span class="meta">${esc(pretty(r.system_role || ''))} · ${esc(pretty(r.evidence_grade || ''))}</span></div>`).join('') || '<div class="meta">No rows.</div>'}
   <h3 class="h3">Mine and layer</h3><div class="acts">${actsHTML(w)}</div>
   <h3 class="h3">What you can do</h3>${w.doc ? `<p class="meta"><a href="sources.html#tab=conversion&amp;conv=${encodeURIComponent(w.id)}">Conversion inspector</a>: the original beside its extracted text. <a href="${esc(w.doc.inspector)}" target="_blank" rel="noopener">Classic page</a></p>` : ''}${copy(`factory --project ${P} document read ${w.id}`)}${copy(`factory --project ${P} trace ${w.id}`)}<p class="meta">Each value was read by a model from the converted document (pass A), and every value is quoted from it; a second reading of a sample checks the first. The Miners page gives the sample and the agreement.</p>`;

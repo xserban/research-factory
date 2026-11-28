@@ -405,7 +405,7 @@ def test_claims_by_validation_matrix(payload: dict[str, Any]) -> None:
 def test_a_miner_that_did_not_run_gives_an_unavailable_card_not_a_zero() -> None:
     d = fixture_data()
     d = hm.MiningData(
-        miners=tuple(i for i in d.miners if i.name != "m-summary"),
+        miners=d.miners,
         rows={k: v for k, v in d.rows.items() if k != "m-summary"},
         models=d.models,
         sets=d.sets,
@@ -415,6 +415,27 @@ def test_a_miner_that_did_not_run_gives_an_unavailable_card_not_a_zero() -> None
     c = card(hf.findings_from(d), "benchmark_validation")
     assert c["available"] is False and c["say"] is None and c["denominator"] == 0
     assert c["numerator"] == 0 and c["ids"] == []
+
+
+def test_a_card_whose_miner_is_not_registered_is_left_out() -> None:
+    """A project without the miner never sees the card or the stage words."""
+    d = fixture_data()
+    d = hm.MiningData(
+        miners=tuple(i for i in d.miners if i.name not in ("m-summary", "m-stages")),
+        rows={k: v for k, v in d.rows.items() if k not in ("m-summary", "m-stages")},
+        models=d.models,
+        sets=d.sets,
+        titles=d.titles,
+        codebook=d.codebook,
+    )
+    p = hf.findings_from(d)
+    rules = {c["rule"] for c in p["cards"]}
+    assert "benchmark_validation" not in rules and "least_automated_stage" not in rules
+    assert "no_human" in rules  # its miner is registered
+    assert p["cycle"]["stages"] == [] and "vocab" not in p["cycle"]
+    assert "cycle" not in p["methods"]
+    full = hf.findings_from(fixture_data())
+    assert full["cycle"]["vocab"]["title"] and "cycle" in full["methods"]
 
 
 def test_share_words_follow_the_demo_rule() -> None:

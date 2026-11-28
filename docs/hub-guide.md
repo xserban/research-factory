@@ -310,3 +310,5 @@ is what the researcher waits for.
 - [ ] Text alternative states the finding; nothing is hover-only.
 - [ ] Loading, empty, error and edge states rendered; waiting follows the thresholds in §6.
 - [ ] Builder registered with the narrowest `PAYLOAD_INPUTS`; reads the index, not JSONL.
+
+Single-page labels (HS-65 follow-up): the findings stage section's words (`findings.cycle.vocab`) and its methods text are in the payload only when the project has the stage miner; a finding card appears only when every miner it reads is registered (a registered miner with no value gives an unavailable card). The write page names scope kinds from `write.coverage.kind_labels` (the project's facets), the corpus page takes facet labels and definitions from `corpus.dims`, and the data page takes miner titles from `mining.labels.miners`. Guard: `test_hub_neutral_glossary.py` (page sources and payloads of a project without the pilot's miners). The Hypotheses and Contradictions stories use the recorded dates and actors (leads, hypotheses, reviews, pairs); a payload without them shows the earlier chapters.

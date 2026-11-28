@@ -38,6 +38,20 @@ PILOT_FIELDS = ["automated span", "Automated span", "human role", "Human role"]
 """The pilot's field names: absent from a project whose miners are its own. (A project with no
 miner listed at all gets the legacy preset's facets, HS-61, and shows their labels.)"""
 FORBIDDEN = [*TOPIC, *PILOT_FIELDS, "full lifecycle", "tree search"]
+PAGE_PHRASES = re.compile(
+    r"lifecycle stage|field of science|human role|automated span|research cycle|automate the full"
+    r"|idea assessment|research project",
+    re.IGNORECASE,
+)
+"""Wording of the first pilot's miners in single pages: absent from the source of the pages below and
+from the payloads of a project that has none of those miners."""
+PAYLOAD_LABELS = re.compile(
+    r"Lifecycle stage|Field of science|Human role|Automated span|Idea assessment|research cycle|automate the full"
+)
+"""The same as capitalised labels and sentences, for the payloads (the lenses' method text, which
+shares the corpus payload, says `lifecycle stage` in lower case and is outside this guard)."""
+PAGE_FILES = ("findings.js", "write.js", "corpus.js", "data.js")
+PAGE_PAYLOADS = ("findings", "corpus", "write", "mining")
 HUB_UI = Path(hb.__file__).resolve().parents[1] / "hub_ui"
 
 
@@ -150,3 +164,30 @@ def test_shared_shell_source_has_no_pilot_glossary_wording() -> None:
 
 
 FORBIDDEN_IN_LABELS = {"tree search", "full lifecycle"}  # value labels of the code's readable map
+
+
+def test_single_page_sources_have_no_pilot_labels() -> None:
+    """Guard: the pages' own text (findings, write, corpus, data) names no pilot miner's field."""
+    for page in PAGE_FILES:
+        text = (HUB_UI / "pages" / page).read_text(encoding="utf-8")
+        found = PAGE_PHRASES.findall(text)
+        assert not found, (page, found)
+
+
+@pytest.mark.parametrize("fixture", ["plain_world", "own_world"])
+def test_page_payloads_of_a_project_without_the_pilot_miners_have_no_pilot_labels(
+    fixture: str, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    project: Project = request.getfixturevalue(fixture)
+    out = tmp_path / "ui"
+    hb.build_static(project, out, only=set(PAGE_PAYLOADS) | {"shell"})
+    for name in PAGE_PAYLOADS:
+        if fixture == "plain_world" and name == "corpus":
+            continue  # no miner listed: the legacy preset's facets and their labels apply (HS-61)
+        text = (out / "data" / f"{name}.json").read_text(encoding="utf-8")
+        found = PAYLOAD_LABELS.findall(text)
+        assert not found, (fixture, name, found)
+    findings = json.loads((out / "data" / "findings.json").read_text(encoding="utf-8"))
+    assert findings["cards"] == []  # every card reads a pilot miner this project does not have
+    assert findings["cycle"]["stages"] == [] and "vocab" not in findings["cycle"]
+    assert "cycle" not in findings["methods"]

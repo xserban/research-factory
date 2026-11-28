@@ -76,8 +76,10 @@ td button[data-unread]{height:26px;padding:0 10px;font-size:var(--t-xs)}
   }
 
   /* ---------- labels ---------- */
-  const MN = {'m-classification': 'Classification', 'm-mapping': 'Human role and span', 'm-layer': 'Layer', 'm-descriptors': 'Descriptors', 'm-design-approach': 'Design approach', 'm-lifecycle': 'Lifecycle', 'm-release': 'Release', 'm-stage-steps': 'Stage steps', 'm-stages': 'Stages', 'm-summary': 'Summary', 'm-claims': 'Claims'};
-  const mname = n => MN[n] || (n.startsWith('m-tech-') ? 'Technique: ' + n.slice(7).replace(/-/g, ' ') : H.pretty(n.replace(/^m-/, '')));
+  /* a miner's title comes from the payload (`labels.miners`: the registered spec's own name, readable); technique miners
+     (`m-tech-<stage>`) are told apart by their prefix */
+  const MLAB = (M.labels && M.labels.miners) || {};
+  const mname = n => { const t = (MLAB[n] && MLAB[n].title) || H.pretty(n.replace(/^(m-tech-|m-)/, '')); return n.startsWith('m-tech-') ? 'Technique: ' + t : t; };
   const fname = f => H.pretty(f.replace(/_primary$/, '').replace(/_/g, '-'));
   const GAPV = new Set(['not-determinable', 'other', 'not-stated', 'none-stated', 'unclear']);
 
