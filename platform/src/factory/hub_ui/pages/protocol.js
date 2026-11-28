@@ -1,10 +1,11 @@
-/* Protocol page. Payload: protocol (services/hub_protocol.py). Tabs: Plan, Versions, Decisions, Reviews, Probes.
-   Read-only. Every number comes from the payload. URL hash: tab, sec (plan section), ver (version), dec (decision). */
+/* Protocol page. Payload: protocol (services/hub_protocol.py). Tabs: The story (default), Plan, Versions, Decisions,
+   Reviews, Probes. Read-only. Every number comes from the payload. URL hash: tab, sec (plan section), ver (version),
+   dec (decision). A hash with sec, ver or dec and no tab opens the Plan, as before the story tab existed. */
 HUB.load(['shell', 'protocol']).then(d => {
   const H = HUB.init(d.shell);
   const P = d.protocol || {};
   const main = H.mount({ page: 'protocol', crumb: 'Protocol' });
-  const { esc, fmt } = H;
+  const { esc, fmt, info } = H;
   const M = P.methods || {};
   const PV = P.protocol || {};
   const SPEC = PV.spec || null;
@@ -48,6 +49,14 @@ HUB.load(['shell', 'protocol']).then(d => {
 .pr-diff pre{margin:0;white-space:pre-wrap;word-break:break-word;font:400 var(--t-xs) var(--f-mono);background:var(--raised);padding:10px;border-radius:var(--r-s);max-height:360px;overflow:auto}
 .pr-diff pre.old{background:var(--exc-soft)}.pr-diff pre.new{box-shadow:inset 0 0 0 1px var(--inc)}
 .pr-empty{color:var(--dim);padding:28px 8px;text-align:center}
+.pr-tl{list-style:none;margin:0;padding:0 0 0 18px;border-left:2px solid var(--hair)}
+.pr-tl>li{position:relative;padding:0 0 16px 14px}
+.pr-tl>li::before{content:"";position:absolute;left:-25px;top:5px;width:10px;height:10px;border-radius:50%;background:var(--acc)}
+.pr-tl>li.wording::before{background:var(--dim)}
+.pr-tl .h{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+.pr-tl p{margin:4px 0;max-width:68ch}
+.pr-st-list{margin:0;padding-left:18px;max-width:68ch}.pr-st-list li{margin:0 0 6px}
+.pr-story .ch-sub{margin:14px 0 6px;font:500 var(--t-s) var(--f-ui);color:var(--fg)}
 @media (max-width:800px){.pr-diff{grid-template-columns:1fr}.pr-dec .it{grid-template-columns:1fr}.pr-scroll{overflow-x:auto}}`;
     document.head.appendChild(st);
   }
@@ -61,10 +70,13 @@ HUB.load(['shell', 'protocol']).then(d => {
   const badge = (t, cls) => '<span class="pr-badge ' + (cls || '') + '">' + esc(t) + '</span>';
   const short = id => String(id || '').replace(/^dec_/, '').slice(0, 8);
   const hs = HUB.hash;
-  const state = { tab: hs.get().get('tab') || 'plan', sec: hs.get().get('sec') || '', ver: hs.get().get('ver') || '',
-    dec: hs.get().get('dec') || '', level: '', status: '', q: '' };
+  const TABS = [['story', 'The story'], ['plan', 'Plan'], ['versions', 'Versions'], ['decisions', 'Decisions'], ['reviews', 'Reviews'], ['probes', 'Probes']];
+  const h0 = hs.get();
+  const tab0 = TABS.some(t => t[0] === h0.get('tab')) ? h0.get('tab') : (h0.get('sec') || h0.get('ver') || h0.get('dec')) ? 'plan' : 'story';
+  const state = { tab: tab0, sec: h0.get('sec') || '', ver: h0.get('ver') || '',
+    dec: h0.get('dec') || '', level: '', status: '', q: '' };
+  let storyView = null;
   const open = new Set(state.dec ? [state.dec] : []);
-  const TABS = [['plan', 'Plan'], ['versions', 'Versions'], ['decisions', 'Decisions'], ['reviews', 'Reviews'], ['probes', 'Probes']];
 
   const label = k => H.pretty ? H.pretty(String(k)) : String(k).replace(/_/g, ' ');
   /* Generic key-value rendering of a declared plan section. */
@@ -239,11 +251,140 @@ HUB.load(['shell', 'protocol']).then(d => {
       (M.tab_probes || '') + '<p><b>What it shows</b> What each planned query retrieved in a trial run.</p><p><span class=k>How it\'s computed.</span> ' + esc(M.probes || '') + '</p>')).join('');
   };
 
+
+  /* ---------- The story: chapters from the payload (HUB_CH kit); a chapter without data is left out ---------- */
+  /* Missing from the payload (not added here): a date on every version and amendment (the amendment id carries one
+     and is read from it), who proposed an amendment, how many works each inclusion criterion kept, and the number
+     of works screened per criterion at each stage. */
+  const CROCK = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+  const idDate = id => {
+    const m = /^[a-z]{2,4}_([0-9A-HJKMNP-TV-Z]{26})$/.exec(String(id || ''));
+    if (!m) return '';
+    let t = 0; for (const c of m[1].slice(0, 10)) t = t * 32 + CROCK.indexOf(c);
+    const d = new Date(t), y = d.getUTCFullYear();
+    return y >= 2000 && y <= 2200 ? d.toISOString().slice(0, 10) : '';
+  };
+  const storyTab = () => '<div id="pr-story" class="pr-story"></div>';
+  function storyChapters() {
+    const CH = window.HUB_CH, num = CH.num, pctT = CH.pctText, xofy = CH.xofy;
+    const inf = (h, l) => h ? info(h, l) : '';
+    const chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
+    const sp = Q.spec || {};
+    const subs = sp.sub_questions || [], goals = sp.non_goals || [];
+    const plural = (n, a, b) => num(n) + ' ' + (n === 1 ? a : b);
+
+    /* the question as recorded */
+    if (sp.primary_question) {
+      add({ id: 'question', kicker: 'The question', title: 'What the review asks', lead: String(sp.primary_question),
+        count: plural(subs.length, 'sub-question', 'sub-questions') + ' · ' + plural(goals.length, 'exclusion', 'exclusions'),
+        body: '<div class="ch-plot" data-reveal>' + (Q.raw_goal ? '<p class="ch-sub">As first stated</p><p>' + esc(Q.raw_goal) + '</p>' : '') +
+          (sp.objectives ? '<p class="ch-sub">Objectives</p><p>' + esc(sp.objectives) + '</p>' : '') +
+          (subs.length ? '<p class="ch-sub">Sub-questions</p><ul class="pr-st-list">' + subs.map(x => '<li><span class="id">' + esc(x.id) + '</span> ' + esc(x.text) + '</li>').join('') + '</ul>' : '') +
+          (goals.length ? '<p class="ch-sub">Out of scope</p><ul class="pr-st-list">' + goals.map(x => '<li><span class="id">' + esc(x.id) + '</span> ' + esc(x.text) + '</li>').join('') + '</ul>' : '') + '</div>' });
+    }
+
+    /* versions and amendments as a timeline */
+    if (VERS.length) {
+      const ams = VERS.filter(v => v.kind !== 'initial'), sem = ams.filter(v => v.semantic).length, word = ams.length - sem;
+      const bySec = {};
+      ams.forEach(v => (v.changed || []).forEach(k => { bySec[k] = (bySec[k] || 0) + 1; }));
+      const secRows = Object.entries(bySec).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k, n]) => ({ label: label(k), value: n, of: ams.length, tone: 'acc' }));
+      const items = VERS.map(v => {
+        const when = v.kind === 'initial' ? 'registered' : (idDate(v.amendment_id) || 'amendment');
+        const cls = v.kind === 'initial' || v.semantic ? '' : ' class="wording"';
+        const chg = (v.changed || []).length ? '<div class="meta">Changed: ' + v.changed.map(k => esc(label(k))).join(', ') + '</div>' : '';
+        return '<li' + cls + '><div class="h"><b>' + esc(v.protocol_id) + '</b><span class="meta">' + esc(when) + '</span>' +
+          (v.kind === 'initial' ? badge('first version') : badge(v.semantic ? 'changes the plan' : 'wording only', v.semantic ? 'act' : '')) + '</div>' +
+          (v.reason ? '<p>' + esc(v.reason) + '</p>' : '') + chg + '</li>';
+      }).join('');
+      add({ id: 'versions', kicker: 'Versions', title: 'How the plan changed',
+        lead: ams.length ? plural(VERS.length, 'version', 'versions') + ' are recorded: the registered plan and ' + plural(ams.length, 'amendment', 'amendments') + ', ' +
+          num(sem) + ' that change the plan and ' + num(word) + ' that only reword it.' : 'One version is recorded and no amendment has been made.',
+        count: plural(VERS.length, 'version', 'versions'), info: inf(M.versions, 'About versions'),
+        body: '<div class="ch-plot" data-reveal><ol class="pr-tl" aria-label="Protocol versions">' + items + '</ol></div>' +
+          (secRows.length ? CH.hbars(secRows, { label: 'Amendments that changed each section', max: ams.length }) + '<p class="ch-cap">An amendment can change several sections.</p>' : '') });
+    }
+
+    /* deviations */
+    const dev = P.deviations || [];
+    if (dev.length) {
+      const aff = {};
+      dev.forEach(x => (x.affects || []).forEach(a => { aff[a] = (aff[a] || 0) + 1; }));
+      const affRows = Object.entries(aff).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k, n]) => ({ label: k, value: n, of: dev.length, tone: 'exc' }));
+      add({ id: 'deviations', kicker: 'Deviations', title: 'Where the work departed from the plan',
+        lead: plural(dev.length, 'departure', 'departures') + ' from the registered protocol ' + (dev.length === 1 ? 'is' : 'are') + ' declared.',
+        count: plural(dev.length, 'deviation', 'deviations'), info: inf(M.deviations, 'About deviations'),
+        body: '<div class="ch-plot" data-reveal><ol class="pr-tl">' + dev.map(x => '<li><div class="h"><b>' + esc(x.description) + '</b></div><p>' + esc(x.reason) + '</p><div class="meta">Protocol ' +
+          esc(x.protocol_id) + (x.affects && x.affects.length ? ' · affects ' + x.affects.map(esc).join(', ') : '') + '</div></li>').join('') + '</ol></div>' +
+          (affRows.length ? CH.hbars(affRows, { label: 'Deviations touching each step', max: dev.length }) : '') });
+    }
+
+    /* criteria and how often each excluded a work */
+    const exc = P.criteria_excluded || {}, crit = (SPEC && SPEC.criteria) || [];
+    const exCrit = crit.filter(c => String(c.id).startsWith('EX'));
+    const cnt = (c, st) => { const v = (exc[c.id] || {})[st]; return typeof v === 'number' ? v : 0; };
+    const total = exCrit.reduce((a, c) => a + cnt(c, 'title_abstract') + cnt(c, 'title-abstract') + cnt(c, 'full_text') + cnt(c, 'full-text'), 0);
+    if (exCrit.length && total > 0) {
+      const ta = c => cnt(c, 'title_abstract') + cnt(c, 'title-abstract'), ft = c => cnt(c, 'full_text') + cnt(c, 'full-text');
+      const rowsFor = f => exCrit.map(c => ({ label: c.id + ' · ' + CH.shortTitle(c.statement, 44), value: f(c), tone: 'exc', tip: c.id + ': ' + c.statement }));
+      const used = exCrit.filter(c => ta(c) + ft(c) > 0);
+      const top = exCrit.slice().sort((a, b) => ta(b) + ft(b) - ta(a) - ft(a))[0];
+      const taSum = exCrit.reduce((a, c) => a + ta(c), 0), ftSum = exCrit.reduce((a, c) => a + ft(c), 0);
+      add({ id: 'criteria', kicker: 'Criteria', title: 'How often each rule was used',
+        lead: num(used.length) + ' of ' + num(exCrit.length) + ' exclusion criteria excluded at least one work; ' + top.id + ' was cited most (' + num(ta(top) + ft(top)) + ').',
+        count: num(taSum) + ' at title and abstract · ' + num(ftSum) + ' at full text', info: inf(M.criteria, 'About the criteria counts'),
+        body: (taSum ? '<p class="ch-sub">At title and abstract</p>' + CH.hbars(rowsFor(ta), { label: 'Exclusions per criterion, title and abstract', max: Math.max(...exCrit.map(ta)) }) : '') +
+          (ftSum ? '<p class="ch-sub">At full text</p>' + CH.hbars(rowsFor(ft), { label: 'Exclusions per criterion, full text', max: Math.max(...exCrit.map(ft)) }) : '') +
+          '<p class="ch-cap">Counts are per criterion cited; a criterion that was never used shows 0.</p>' });
+    }
+
+    /* the miners the protocol declares */
+    const mins = (SPEC && SPEC.miners) || [];
+    if (mins.length) {
+      const expl = mins.filter(m => m.exploratory).length, evid = mins.filter(m => m.evidence).length;
+      add({ id: 'miners', kicker: 'Miners', title: 'What the protocol lets the miners read',
+        lead: plural(mins.length, 'miner is', 'miners are') + ' declared in the protocol: ' + num(evid) + ' for evidence and ' + num(expl) + ' exploratory.',
+        count: plural(mins.length, 'miner', 'miners'),
+        body: '<div class="ch-plot" data-reveal><div class="pr-scroll"><table class="t"><thead><tr><th>Miner</th><th class="r">Version</th><th>Use</th><th>Imports</th><th class="r">Audit share</th></tr></thead><tbody>' +
+          mins.map(m => '<tr><td>' + esc(m.name) + '</td><td class="r">' + esc(String(m.version ?? '')) + '</td><td>' + (m.evidence ? 'evidence' : m.exploratory ? 'exploratory' : 'not stated') + '</td><td>' + esc(m.imports || '') +
+            '</td><td class="r">' + (typeof m.audit_fraction === 'number' ? esc(pctT(m.audit_fraction * 100, 100)) : '') + '</td></tr>').join('') + '</tbody></table></div></div>' });
+    }
+
+    /* the search critique (PRESS) */
+    const R = P.press || [];
+    if (R.length) {
+      const sev = {};
+      let nf = 0;
+      R.forEach(r => (r.findings || []).forEach(f => { nf++; sev[f.severity || 'unrated'] = (sev[f.severity || 'unrated'] || 0) + 1; }));
+      const conf = R.filter(r => r.confirmed).length;
+      const sevRows = Object.entries(sev).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k, n]) => ({ label: k, value: n, of: nf, tone: k === 'major' ? 'exc' : k === 'minor' ? 'acc' : 'mut' }));
+      add({ id: 'review', kicker: 'Review', title: 'The search strategy, critiqued',
+        lead: plural(R.length, 'PRESS review', 'PRESS reviews') + ' raised ' + plural(nf, 'finding', 'findings') + '; ' + num(conf) + ' of ' + num(R.length) + (conf === 1 ? ' review is' : ' reviews are') + ' confirmed.',
+        count: plural(R.length, 'review', 'reviews'), info: inf(M.press, 'About the PRESS review'),
+        body: (sevRows.length ? CH.hbars(sevRows, { label: 'Findings by severity', max: nf }) : '') +
+          '<div class="ch-plot" data-reveal><ul class="pr-st-list">' + R.map(r => '<li>' + esc(r.review_id) + ' on ' + esc(r.protocol_id) + ': ' + plural((r.findings || []).length, 'finding', 'findings') + ', ' +
+            plural((r.responses || []).length, 'response', 'responses') + ' ' + badge(r.confirmed ? 'confirmed' : 'not confirmed', r.confirmed ? 'ok' : '') + '</li>').join('') + '</ul></div>' });
+    }
+    return chs;
+  }
+  function mountStory() {
+    const root = main.querySelector('#pr-story');
+    if (!root) return;
+    const CH = window.HUB_CH;
+    const chs = storyChapters();
+    if (!chs.length) { root.innerHTML = '<p class="meta">No question, version, deviation, criterion count, miner or review is recorded yet, so there is no story to tell.</p>'; return; }
+    root.innerHTML = '<p class="meta">' + CH.num(chs.length) + ' chapters, from the question to the review of the search. Whole-pass figures: no scope applies here.</p>' +
+      CH.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CH.chapter).join('');
+    const draw = {}; chs.forEach(c => { if (c.draw) draw[c.id] = c.draw; });
+    storyView = CH.mount(root, { tip: H.tip, draw });
+  }
+
   /* ---------- draw ---------- */
   function draw() {
-    const body = { plan: planTab, versions: versionsTab, decisions: decisionsTab, reviews: reviewsTab, probes: probesTab }[state.tab] || planTab;
+    if (storyView) { storyView.destroy(); storyView = null; }
+    const body = { story: storyTab, plan: planTab, versions: versionsTab, decisions: decisionsTab, reviews: reviewsTab, probes: probesTab }[state.tab] || storyTab;
     main.innerHTML = head() + '<div class="pr-tabs"><div class="seg" role="group" aria-label="Protocol views">' + TABS.map(t => '<button type="button" aria-pressed="' + (state.tab === t[0]) + '" data-tab="' + t[0] + '">' + t[1] + '</button>').join('') + '</div></div>' + '<div id="pr-body">' + body() + '</div>';
-    main.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; hs.set({ tab: state.tab }); draw(); });
+    main.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; hs.set(state.tab === 'story' ? { tab: '', sec: '', ver: '', dec: '' } : { tab: state.tab }); draw(); });
     main.querySelectorAll('[data-sec]').forEach(b => b.onclick = () => { state.sec = b.dataset.sec; hs.set({ sec: state.sec }); draw(); });
     main.querySelectorAll('[data-v]').forEach(b => { const go = () => { state.ver = b.dataset.v; hs.set({ ver: state.ver }); draw(); };
       b.onclick = go; b.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }; });
@@ -252,6 +393,7 @@ HUB.load(['shell', 'protocol']).then(d => {
     main.querySelectorAll('input[data-f]').forEach(i => i.oninput = () => { state.q = i.value; const pos = i.selectionStart; draw(); const n = main.querySelector('input[data-f]'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } });
     main.querySelectorAll('circle[data-jump]').forEach(c => c.onkeydown = e => { if (e.key === 'Enter') jump(c.dataset.jump); });
     wireDecs(main);
+    if (state.tab === 'story') mountStory();
   }
   draw();
   document.addEventListener('hub:theme', draw);
