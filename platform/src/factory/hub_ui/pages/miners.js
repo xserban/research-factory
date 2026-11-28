@@ -33,6 +33,7 @@ HUB.load(['shell', 'mining']).then(d => {
     const st = document.createElement('style'); st.id = 'mp-style';
     st.textContent = `
 .mp{padding-top:16px}
+.mp .tabs{margin:22px 0 12px}.mp .spane{display:grid;gap:22px;margin-top:6px}.mp .spane h3.h3{margin:14px 0 8px}
 .mp .lead{max-width:46ch;margin:10px 0 22px}
 .mp .grp{margin:30px 0 0}
 .mp .gh{display:flex;align-items:baseline;gap:10px;margin-bottom:12px;flex-wrap:wrap}
@@ -307,8 +308,108 @@ HUB.load(['shell', 'mining']).then(d => {
       }).join('')}${rest > 0 ? `<div class=meta style="margin-top:10px">+ ${fmt(rest)} more fields recorded for this paper</div>` : ''}</article>`;
     }).join('')}</div>`;
   }
+  /* ---------- the story tab: chapters in the Overview's style (HUB_CH kit) ----------
+     Chapter 1 what the miner read, one chapter per group of enum fields, one on absence, one on agreement.
+     Counts are papers (n of N); in scope they are recomputed over the works in scope (HS-20) and a value with
+     none stays as 0 (HS-24); agreement is the whole pass and says so (HS-21). */
+  const CHK = window.HUB_CH || null;
+  let storyView = null;
+  const tabOf = () => { const h = H.hash.get(); return !CHK || h.get('tab') === 'details' || h.get('d') ? 'details' : 'story'; };
+  const tabBar = () => CHK ? `<div class=tabs><div class=seg role=group aria-label="Miner views">${[['story', 'The story'], ['details', 'All details']].map(([k, l]) => `<button type=button data-t="${k}" aria-pressed="${tabOf() === k}">${l}</button>`).join('')}</div></div>` : '';
+  const MAXF = 6, MAXV = 12;
+  const absSet = m => new Set((m.how_reads || {}).absence_values || []);
+  const isAbs = (m, v) => absSet(m).has(v) || /^not[-_ ](stated|applicable|determinable)$/.test(String(v));
+  const worksN = m => scopeOn() && RES ? RES.n : m.pass_a.works;
+  const nIn = o => !o ? 0 : scopeOn() && RES ? (o.ids || []).filter(i => INS.has(i)).length : (o.works || 0);
+  const prefixOf = f => (String(f.name).match(/^([a-z0-9]+)_/) || [])[1];
+  const grpTitle = g => cap(String(g).replace(/_/g, ' '));
+  /* Enum fields grouped as the spec groups them; single-field groups sharing a name prefix (loss_a, loss_b) merge into
+     one; beyond MAXF the smallest groups fold into "Other fields". */
+  function fieldGroups(m) {
+    const gs = [];
+    for (const f of m.fields.filter(x => x.type === 'enum')) {
+      const key = f.group || 'fields'; let g = gs.find(x => x.key === key);
+      if (!g) gs.push(g = { key, title: grpTitle(key), fs: [] });
+      g.fs.push(f);
+    }
+    const byPre = {};
+    gs.filter(g => g.fs.length === 1 && prefixOf(g.fs[0])).forEach(g => (byPre[prefixOf(g.fs[0])] = byPre[prefixOf(g.fs[0])] || []).push(g));
+    for (const [pre, list] of Object.entries(byPre)) {
+      if (list.length < 2) continue;
+      list[0].key = 'p-' + pre; list[0].title = grpTitle(pre); list[0].fs = list.flatMap(g => g.fs);
+      list.slice(1).forEach(g => gs.splice(gs.indexOf(g), 1));
+    }
+    if (gs.length <= MAXF) return gs;
+    const keep = new Set(gs.map((g, i) => [g, i]).sort((a, b) => b[0].fs.length - a[0].fs.length || a[1] - b[1]).slice(0, MAXF - 1).map(x => x[0]));
+    const rest = gs.filter(g => !keep.has(g));
+    return gs.filter(g => keep.has(g)).concat([{ key: 'other', title: 'Other fields', fs: rest.flatMap(g => g.fs) }]);
+  }
+  function valueRows(m, f, N) {
+    const dist = (m.distributions || {})[f.name] || {};
+    const vs = [...new Set([...(f.values || []), ...Object.keys(dist)])].filter(v => !isAbs(m, v));
+    return vs.map(v => ({ label: lab(v), value: nIn(dist[v]), of: N, tone: 'acc' })).sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
+  }
+  function absRows(m, N) {
+    const out = [];
+    for (const f of m.fields.filter(x => x.type === 'enum')) {
+      const dist = (m.distributions || {})[f.name] || {};
+      const vs = [...new Set([...(f.values || []), ...Object.keys(dist)])].filter(v => isAbs(m, v));
+      if (!vs.length) continue;
+      const ids = new Set(vs.flatMap(v => (dist[v] || {}).ids || []));
+      out.push({ label: flab(f.name), value: scopeOn() && RES ? [...ids].filter(i => INS.has(i)).length : ids.size, of: N, tone: 'dim' });
+    }
+    return out.sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
+  }
+  function storyChapters(m) {
+    const chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
+    const N = worksN(m), num = CHK.num, xofy = CHK.xofy, on = scopeOn() && RES;
+    /* 1. what it read */
+    const rows = [{ label: on ? 'Read, in scope' : 'First reading', value: N, of: on ? RES.N : NINC, tone: 'acc', note: on ? '' : `${num(m.pass_a.rows)} rows` }];
+    if (!on && checked(m)) rows.push({ label: 'Second reading', value: m.pass_b.works, of: NINC, tone: 'inc' });
+    add({ id: 'read', kicker: 'Read', title: 'What the miner read',
+      lead: on ? `${xofy(RES.n, RES.N, 'of the papers this miner read')} are in scope.` : `${xofy(m.pass_a.works, NINC, 'included papers')} were read in ${num(m.regime.passes)} ${m.regime.passes === 1 ? 'pass' : 'passes'}, giving ${num(m.pass_a.rows)} rows${checked(m) ? `; ${num(m.pass_b.works)} were read a second time` : ''}.`,
+      count: `${num(N)} papers`, info: infoPop('What it read', `<p>${esc(m.rationale || '')}</p>`),
+      body: CHK.hbars(rows, { label: 'Papers read', max: on ? RES.N : NINC }) + (on ? `<p class="ch-cap">${slab('pass')} Second-reading figures are whole-pass only.</p>` : '') });
+    /* 2.. one chapter per group of enum fields */
+    for (const g of fieldGroups(m)) {
+      const blocks = g.fs.map(f => ({ f, rows: valueRows(m, f, N) })).filter(b => b.rows.length);
+      if (!blocks.length) continue;
+      let top = null;
+      blocks.forEach(b => { const r = b.rows[0]; if (!top || r.value > top.r.value) top = { f: b.f, r }; });
+      const flead = top.r.value > 0 ? `${xofy(top.r.value, N, 'papers')} record “${top.r.label}” for ${flab(top.f.name).toLowerCase()}` : `No paper${on ? ' in scope' : ''} records a value for ${flab(top.f.name).toLowerCase()}`;
+      add({ id: 'g-' + g.key, kicker: g.title, title: g.title,
+        lead: `${flead}${blocks.length > 1 ? `; the chapter covers ${num(blocks.length)} fields` : ''}.`, count: `${num(blocks.length)} ${blocks.length === 1 ? 'field' : 'fields'}`,
+        info: infoPop(g.title, `<p>${esc(MX.miners || '')}</p>`),
+        body: blocks.map(b => `<h3 class=h3>${esc(flab(b.f.name))}</h3>` + CHK.hbars(b.rows.slice(0, MAXV), { label: 'Papers per value of ' + flab(b.f.name), max: N })
+          + (b.rows.length > MAXV ? `<p class="ch-cap">Showing ${num(MAXV)} of ${num(b.rows.length)} values.</p>` : '')).join('') });
+    }
+    /* absence */
+    const ar = absRows(m, N);
+    if (ar.length) {
+      const t = ar[0];
+      add({ id: 'absence', kicker: 'Absence', title: 'What papers do not say',
+        lead: t.value > 0 ? `${xofy(t.value, N, 'papers')} do not state ${t.label.toLowerCase()}, the field most often left unstated.` : `Every paper${on ? ' in scope' : ''} states a value for each field.`,
+        count: `${num(ar.length)} ${ar.length === 1 ? 'field' : 'fields'}`, info: infoPop('Absence', `<p>Papers whose recorded value says the paper does not state the fact (${esc([...absSet(m)].join(', ') || 'not stated')}). A paper with several rows counts once.</p>`),
+        body: CHK.hbars(ar, { label: 'Papers that do not state the field', max: N }) });
+    }
+    /* agreement: the whole pass, never scoped (HS-21) */
+    const dk = defMeasure(m), thr = m.regime.field_agreement_min, r = dk ? fieldRates(m, dk) : [];
+    const o = dk ? (m.agreement[dk].overall || {}) : {}, meet = r.filter(x => x.s >= thr).length;
+    add({ id: 'agreement', kicker: 'Agreement', title: 'Do two readings agree',
+      lead: dk ? `${o.total ? `${pc(o.rate)}% of compared values match (${MNAME[dk].toLowerCase()}); ` : ''}${meet} of ${pl(r.length, 'compared field', 'compared fields')} reach the ${pc(thr)}% bar.` : (checked(m) ? 'The fields are quotations or free text, which cannot be compared value by value.' : 'No second reading yet, so there is nothing to compare.'),
+      count: dk ? `${num(m.pass_b.works)} papers checked` : '', info: infoPop('Agreement', `<p>${esc(MX[dk] || MX.fairer || '')}</p>`),
+      body: (scopeOn() ? note('pass') : '') + (dk ? CHK.hbars(r.map(x => ({ label: flab(x.f), value: x.a, of: x.c, tone: x.s >= thr ? 'inc' : 'exc' })), { label: 'Values matched between the two readings', unit: 'values' }) : `<p class="ch-empty">No comparison to show.</p>`) });
+    return chs;
+  }
+  function storyPane(m) {
+    const chs = storyChapters(m);
+    return `<div class=spane id=ms-story><p class=meta>${CHK.num(chs.length)} chapters.${scopeOn() ? ' Counts are papers in scope; agreement is the whole pass.' : ''}</p>` + CHK.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CHK.chapter).join('') + '</div>';
+  }
+  function mountStory() { const el = main.querySelector('#ms-story'); if (el) storyView = CHK.mount(el, { tip: H.tip }); }
   function detail(m) {
     setRes(readIds(m));
+    if (storyView) { storyView.destroy(); storyView = null; }
+    const tab = tabOf();
     const nm = hname(m), gname = meta(m)[1], thr = m.regime.field_agreement_min, dk = defMeasure(m);
     const r = dk ? fieldRates(m, dk) : [], meet = r.filter(x => x.s >= thr).length;
     const grs = []; for (const f of m.fields) { let g = grs.find(x => x.g === f.group); if (!g) grs.push(g = { g: f.group, fs: [] }); g.fs.push(f); }
@@ -319,6 +420,8 @@ HUB.load(['shell', 'mining']).then(d => {
     main.innerHTML = `<div class=crumbs><a href="#">← All miners</a></div>`
       + H.header({ level: 1, kicker: esc(gname) + ' · ' + HUB.term('miner', 'miner') + ' <span class=mono>' + esc(m.name) + '</span> · version ' + esc(m.version) + (m.digest ? ' · digest <span class=mono>' + esc(String(m.digest).slice(0, 12)) + '</span>' : ''), title: nm, infoHtml: `<b>${esc(nm)}</b><p>${esc(m.rationale || '')}</p><p><span class=k>Regime.</span> ${fmt(m.regime.passes)} passes. A field must agree on at least ${pc(thr)}% of checked papers; recall at least ${pc(m.regime.recall_min)}%.</p>` })
       + `<p class=lead>${esc(lead)} ${scopeOn() ? slab('pass') : ''}</p>${lineHtml}<div class=actions><span class=meta>${popLine}</span><a class=btn href="data.html#miner=${encodeURIComponent(m.name)}">See the data</a></div>`
+      + tabBar()
+      + (tab === 'story' ? storyPane(m) : ''
       + `<section class=dsec>${H.header({ title: 'Status', infoHtml: `<b>What it shows</b>The platform's own counts for this miner.<p><span class=k>How it's computed.</span> Units are reading tasks, one per work and pass; closed ones are finished, open ones are waiting; stale rows were made outdated by a protocol change. These come from <span class=mono>mine status</span>.</p>` })}${scopeOn() ? '<p class=meta style="margin:0 0 10px">' + slab('corpus') + '</p>' : ''}${statusSection(m)}</section>`
       + `<section class=dsec>${H.header({ title: 'How it reads', infoHtml: `<b>What it shows</b>The works, paragraphs and sections the miner is given, and the skill that reads them. Recorded in the registered spec.` })}${readsSection(m)}</section>`
       + `<section class=dsec>${H.header({ title: 'Anatomy', infoHtml: `<b>What it shows</b>What the miner looks at, what it writes down, how each value is backed, and how it is checked.<p><span class=k>How it's computed.</span> ${esc(MX.anatomy || '')}</p>` })}${anatomy(m)}</section>`
@@ -331,10 +434,11 @@ HUB.load(['shell', 'mining']).then(d => {
       + `<section class=dsec>${H.header({ title: 'Agreement by model', infoHtml: `<b>What it shows</b>Which models made the two readings, and how often each pair agreed.<p><span class=k>How it's computed.</span> ${esc(MX.by_model || '')}</p>` })}${note('pass')}${modelSection(m)}</section>`
       + `<section class=dsec>${H.header({ title: 'Examples', infoHtml: `<b>What it shows</b>Real rows from the first reading, each with the sentence the miner used.` })}${examples(m)}</section>`
       + `<section class=dsec>${H.header({ title: 'Versions', infoHtml: `<b>What it shows</b>Every registered version of this miner. Only a version the protocol lists produces rows that count.` })}${versionsSection(m)}</section>`
-      + `<section class=dsec>${H.header({ title: 'What you can do' })}${commandsSection(m)}</section>`
+      + `<section class=dsec>${H.header({ title: 'What you can do' })}${commandsSection(m)}</section>`)
       + `<div class=foot>${HUB.info(esc(HUB.SETS_NOTE), 'About the paper counts')} <span>Paper counts</span></div>`;
     paintLine();
-    wireDis(m);
+    if (tab === 'story') mountStory(); else wireDis(m);
+    main.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { H.hash.set({ tab: b.dataset.t === 'story' ? null : b.dataset.t, d: null }); render(); });
     main.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => { try { navigator.clipboard.writeText(b.dataset.copy); b.textContent = 'Copied'; } catch (e) { b.textContent = 'Select and copy'; } });
     main.querySelectorAll('[data-more]').forEach(b => b.onclick = () => { open[b.dataset.more] = !open[b.dataset.more]; render(); });
     main.querySelectorAll('[data-w]').forEach(b => b.onclick = () => HUB.openDrawer(b.dataset.w));

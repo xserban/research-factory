@@ -56,7 +56,7 @@ const EQ = {
 
 /* ---------- state and hash ---------- */
 const TABS = [['story', 'The story'], ['where', 'Where the records went'], ['screening', 'Screening'], ['replay', 'Replay'], ['paths', 'Paths']];
-const S = { tab: 'story', view: 'flow', node: 'included', facet: {}, sk: 'title', sd: 1, q: '', more: 100, stage: null, dfilter: 'all', dmore: 20, lanes: [], cell: null };
+const S = { tab: 'story', view: 'flow', node: 'included', facet: {}, sk: 'title', sd: 1, q: '', more: 100, stage: null, dfilter: 'all', dmore: 20, lanes: [], cell: null, details: false };
 const FACET_KEYS = ['layer', 'human', 'year', 'outcome', 'source', 'step'];
 function loadHash() {
   const h = H.hash.get(); S.lanes = (h.get('lanes') || '').split(',').filter(Boolean).slice(0, 20);
@@ -65,11 +65,11 @@ function loadHash() {
   S.facet = {}; FACET_KEYS.forEach(k => { if (h.get(k)) S.facet[k] = new Set(h.get(k).split('|')); });
   S.cell = h.get('cell') ? h.get('cell').split('~') : null;
   if (h.get('sort')) { const [a, b] = h.get('sort').split(':'); S.sk = a; S.sd = +b || 1; }
-  S.stage = h.get('stage'); S.dfilter = h.get('dis') || 'all';
+  S.stage = h.get('stage'); S.dfilter = h.get('dis') || 'all'; S.details = h.get('details') === '1' || !!(h.get('stage') || h.get('dis'));
 }
 function saveHash(extra = {}) {
   const o = { tab: S.tab === 'story' ? null : S.tab, view: S.tab === 'where' && S.view !== 'flow' ? S.view : null, node: S.tab === 'where' && S.node !== 'included' ? S.node : null,
-    sort: S.tab === 'where' && !(S.sk === 'title' && S.sd === 1) ? S.sk + ':' + S.sd : null, lanes: S.lanes.join(',') || null, ...extra };
+    sort: S.tab === 'where' && !(S.sk === 'title' && S.sd === 1) ? S.sk + ':' + S.sd : null, lanes: S.lanes.join(',') || null, details: S.tab === 'screening' && S.details ? '1' : null, ...extra };
   FACET_KEYS.forEach(k => o[k] = S.tab === 'where' && S.facet[k] && S.facet[k].size ? [...S.facet[k]].join('|') : null);
   o.cell = S.tab === 'where' && S.cell ? S.cell.join('~') : null;
   H.hash.set(o);
@@ -451,7 +451,7 @@ function curveSvg(rc) {
   if (rc.stop_at != null) s += `<line class="stp" x1="${x(rc.stop_at)}" x2="${x(rc.stop_at)}" y1="${m.t}" y2="${Ht - m.b}"/><text class="axis" x="${x(rc.stop_at) - 6}" y="${m.t + 10}" text-anchor="end" style="fill:var(--exc)">Stopped here</text>`;
   return `<svg class="curve" id="curve" viewBox="0 0 ${W} ${Ht}" role="img" aria-label="Inclusions found against records screened, best-ranked first">${s}<rect id="cvh" x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${Ht - m.t - m.b}" fill="transparent"/></svg>`;
 }
-function tabScreening(p) {
+function screeningDetails(p) {
   const SC = d.screening, rc = SC.ranked_curve, N = rc.points.length, sh = k => Math.round(100 * (rc.shares[k] || 0));
   const two = SC.two_screeners; if (!two.length) { p.innerHTML = '<div class="empty">Screening is not recorded yet.</div>'; return; }
   const cur = two.find(t => t.stage + '|' + t.phase === S.stage) || two.filter(t => t.phase === 'screening').sort((a, b) => b.n - a.n)[0] || two[0];
@@ -478,6 +478,94 @@ function tabScreening(p) {
   p.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { S.stage = b.dataset.s; S.dmore = 20; saveHash({ stage: S.stage }); showTab('screening', true); });
   p.querySelectorAll('[data-node]').forEach(a => a.onclick = e => { e.preventDefault(); S.node = a.dataset.node; S.facet = {}; showTab('where'); });
   wireOpen(p); twoBody(cur);
+}
+/* The Screening tab as chapters (HUB_CH kit); the earlier tables stay behind a "Details" toggle kept in the hash. */
+function tabScreening(p) {
+  const CHK = window.HUB_CH, num = CHK.num, xofy = CHK.xofy, SC = d.screening, P = SC.panel || {}, M = SC.methods || {};
+  const inf = (h, l) => h ? H.info(h, l) : '';
+  const chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
+  const desc = rows => rows.slice().sort((a, b) => b.value - a.value);
+  const reasonRows = (obj, of) => desc(Object.keys(obj || {}).filter(k => obj[k]).map(k => ({ label: `${k} · ${critLabel(k)}`, value: obj[k], of, tone: 'exc' })));
+  const goto = (tab, text) => `<p class="ch-cap"><button type="button" class="chip" data-goto="${tab}">${text}</button></p>`;
+  const rc = SC.ranked_curve || {}, pts = rc.points || [];
+  const two = (SC.two_screeners || []).filter(t => t && t.n > 0);
+  const passes = Object.entries(P.passes || {}).filter(([, v]) => v && v.queued > 0).sort();
+
+  /* 1. title and abstract */
+  if (st.screened) {
+    const taRows = reasonRows(F.excluded, st.taEx);
+    const passTxt = passes.length ? ' ' + passes.map(([k, v]) => `Screener ${k} decided ${xofy(v.decided, v.queued, 'of its queue')}`).join('; ') + '.' : '';
+    add({ id: 'ta', kicker: 'Title and abstract', title: 'Who passed and why the rest left',
+      lead: `${xofy(st.taInc, st.screened, 'records passed')} and ${xofy(st.taEx, st.screened, 'were excluded')}.${passTxt}`, count: `${num(st.screened)} screened`,
+      info: inf(M.tab_screening, 'About screening'),
+      body: CHK.hbars([{ label: 'Passed', value: st.taInc, of: st.screened, tone: 'inc' }, { label: 'Excluded', value: st.taEx, of: st.screened, tone: 'exc' }], { label: 'Title and abstract outcome', max: st.screened })
+        + (passes.length ? CHK.hbars(passes.map(([k, v]) => ({ label: `Screener ${k} decided`, value: v.decided, of: v.queued, tone: 'acc' })), { label: 'Decisions made by each screener' }) : '')
+        + (taRows.length ? CHK.hbars(taRows, { label: 'Reasons for exclusion at title and abstract', max: st.taEx }) : '<p class="ch-empty">No exclusion reason is recorded.</p>') });
+  }
+
+  /* 2. ranking */
+  if (pts.length) add({ id: 'rank', kicker: 'Ranking', title: 'Did the best-ranked records come first',
+    lead: `${xofy(rc.included_total, rc.screened || pts.length, 'records were included')}; ${Object.keys(rc.shares || {}).map(k => `${Math.round(100 * (rc.shares[k] || 0))}% of inclusions sit in the first ${k}% of the ranked records`).slice(0, 2).join(', and ')}.`,
+    count: `${num(pts.length)} records ranked`, info: inf(M.ranked_curve, 'About the ranked order'),
+    body: CHK.slot('curve', 'Inclusions found against records screened') });
+
+  /* 3. agreement */
+  if (two.length) {
+    const cur = two.find(t => t.stage + '|' + t.phase === S.stage) || two.filter(t => t.phase === 'screening').sort((a, b) => b.n - a.n)[0] || two[0];
+    const dis = cur.disagreements || [], unsure = dis.filter(x => x.reason === 'unsure').length, tb = cur.table || {};
+    add({ id: 'agree', kicker: 'Agreement', title: 'Do two readers see the same papers',
+      lead: `${num(cur.n)} records were read by both screeners (${H.pretty(cur.stage)}, ${H.pretty(cur.phase)}); ${xofy(cur.agree, cur.n, 'got the same outcome')}${cur.kappa == null ? '' : `, kappa ${cur.kappa.toFixed(2)}`}; ${num(dis.length)} disagreements, ${num(unsure)} with an unsure verdict.`,
+      count: `${num(cur.n)} dual-coded`, info: inf(M.two_screeners, 'About the two screeners'),
+      body: CHK.hbars(two.map(t => ({ label: `${lbl(t.stage)} · ${H.pretty(t.phase)}`, value: t.agree, of: t.n, tone: 'inc', note: t.kappa == null ? '' : `kappa ${t.kappa.toFixed(2)}` })), { label: 'Agreement of the two screeners' })
+        + CHK.hbars([{ label: 'A keeps, B excludes', value: tb.only_a_proceeds || 0, of: cur.n, tone: 'l-core' }, { label: 'B keeps, A excludes', value: tb.only_b_proceeds || 0, of: cur.n, tone: 'l-applied' }, { label: 'One was unsure', value: unsure, of: cur.n, tone: 'dim' }], { label: 'Where the two screeners disagree', max: cur.n })
+        + `<p class="ch-cap">${num(dis.length)} disagreements are listed under Details. How each was resolved is not recorded in this payload.</p>` });
+  }
+
+  /* 4. checks on the screeners (false-exclusion samples and audits) */
+  const checks = P.checks || [];
+  if (checks.length) {
+    const drawn = checks.reduce((a, c) => a + (c.drawn || 0), 0), lab = checks.reduce((a, c) => a + (c.labelled || 0), 0), dn = checks.reduce((a, c) => a + (c.disagreements || 0), 0);
+    const cmp = c => (c.bands || []).reduce((a, b) => a + (b.compared || 0), 0), agr = c => (c.bands || []).reduce((a, b) => a + (b.agreed || 0), 0);
+    const cRows = checks.map(c => ({ label: `${c.name || c.draw_id} · ${H.pretty(c.kind)}`, value: c.labelled, of: c.drawn, tone: 'acc', note: (c.agreement == null ? '' : `${Math.round(100 * c.agreement)}% agreement`) + (c.current ? '' : ' · outdated') }));
+    const aRows = checks.filter(c => cmp(c) > 0).map(c => ({ label: c.name || c.draw_id, value: agr(c), of: cmp(c), tone: 'inc' }));
+    add({ id: 'checks', kicker: 'Checks', title: 'Testing the exclusions against a sample',
+      lead: `${num(checks.length)} sample checks; ${xofy(lab, drawn, 'sampled records labelled')}; ${num(dn)} disagreements between the labels and the screeners.`, count: `${num(lab)} labelled`,
+      info: inf(M.checks, 'About the checks'),
+      body: CHK.hbars(cRows, { label: 'Sampled records labelled, per check' }) + (aRows.length ? CHK.hbars(aRows, { label: 'Labels that agree with the screeners' }) : '') });
+  }
+
+  /* 5. full text */
+  if (FT.stage_run || st.sgt) {
+    const retrieved = Math.max(0, (st.sgt || 0) - (st.nrt || 0)), ftRows = reasonRows(FT.excluded, st.ftEx), ca = (P.cannot_assess || []).length;
+    add({ id: 'ft', kicker: 'Full text', title: 'From sought to included',
+      lead: `${xofy(st.sgt, st.taInc, 'sought')}; ${xofy(retrieved, st.sgt, 'retrieved')}; ${xofy(st.ass, retrieved, 'assessed')}; ${xofy(st.inc, st.ass, 'included')}${ca ? `; ${num(ca)} still to resolve` : ''}.`, count: `${num(st.inc)} included`,
+      body: CHK.hbars([{ label: 'Sought', value: st.sgt, of: st.taInc, tone: 'acc' }, { label: 'Retrieved', value: retrieved, of: st.sgt, tone: 'acc' }, { label: 'Assessed', value: st.ass, of: retrieved, tone: 'acc' }, { label: 'Included', value: st.inc, of: st.ass, tone: 'inc' }], { label: 'Sought, retrieved, assessed, included', max: st.taInc })
+        + (ftRows.length ? CHK.hbars(ftRows, { label: 'Reasons for exclusion at full text', max: st.ftEx }) : '') });
+  }
+
+  /* 6. calibration */
+  const cal = P.calibration || {};
+  if (cal.drawn > 0 || cal.required) {
+    const pass = Object.entries(cal.passed || {}).sort();
+    add({ id: 'calib', kicker: 'Calibration', title: 'Were the screeners tested on labelled records',
+      lead: `${xofy(cal.labelled || 0, cal.drawn || 0, 'calibration records labelled')}${pass.length ? '; ' + pass.map(([k, v]) => `screener ${k} ${v ? 'passed' : 'has not passed'}`).join(', ') : ''}.`, count: `${num(cal.labelled || 0)} labelled`,
+      info: inf(M.calibration, 'About calibration'),
+      body: CHK.hbars([{ label: 'Labelled', value: cal.labelled || 0, of: cal.drawn || 0, tone: 'acc' }], { label: 'Calibration records labelled' }) });
+  }
+
+  const open = S.details;
+  p.innerHTML = `<div class="fpane" id="fl-scr"><p class="meta">${chs.length ? `${num(chs.length)} chapters.` : 'Screening is not recorded yet.'} Whole-pass figures: no scope applies here.</p>`
+    + (chs.length ? CHK.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CHK.chapter).join('') : '')
+    + `<p class="ch-cap"><button type="button" class="btn" id="scr-det" aria-expanded="${open}" aria-controls="scr-det-box">${open ? 'Hide details' : 'Show details'}</button> <span class="meta">The tables, disagreements, reasons and criteria.</span></p><div id="scr-det-box"></div></div>`;
+  const box = p.querySelector('#scr-det-box');
+  const fill = () => { box.innerHTML = ''; if (S.details) screeningDetails(box); };
+  fill();
+  p.querySelector('#scr-det').onclick = e => { S.details = !S.details; e.currentTarget.setAttribute('aria-expanded', S.details); e.currentTarget.textContent = S.details ? 'Hide details' : 'Show details'; saveHash(); fill(); };
+  const view = CHK.mount(p.querySelector('#fl-scr'), { tip: H.tip, draw: {
+    curve: w => CHK.line({ width: w, points: pts, xMax: pts.length, yMax: rc.included_total, unit: 'included so far', xUnit: 'records screened', label: 'Inclusions found against records screened, best-ranked first',
+      ref: { y1: rc.included_total }, notes: Object.keys(rc.shares || {}).map(k => ({ x: Math.ceil(pts.length * +k / 100) - 1, label: `${Math.round(100 * (rc.shares[k] || 0))}% of inclusions in the first ${k}% of records` })) }) } });
+  p.querySelectorAll('[data-goto]').forEach(b => { b.onclick = () => showTab(b.dataset.goto); });
+  cleanup = () => view.destroy();
 }
 const dash = v => v == null ? '<span class="meta">–</span>' : fmt(v);
 const kv = rows => `<dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;

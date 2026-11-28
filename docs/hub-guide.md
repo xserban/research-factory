@@ -224,9 +224,12 @@ name passed to `tone()`, so a theme change needs no redraw; the plots start at z
 IntersectionObserver and only changes opacity and transform (never `display` or `visibility`), a focus inside a
 chapter reveals it, `prefers-reduced-motion` and print show everything at once; the chapter jump pills are
 buttons (the URL hash belongs to the page's own state). A chapter whose data the payload lacks is left out.
-Used by `pipeline` and `flow` (the default "The story" tab; the earlier tabs are unchanged). Styles: the
+Used by `pipeline` and `flow` (the default "The story" tab, and the Screening tab, whose earlier tables sit behind a "Details" toggle kept in the hash as `details=1`). Styles: the
+Used by `pipeline`, `flow` and `leaderboard` (the default "The story" tab; the earlier tabs are unchanged; the leaderboard keeps its plot helpers for non-integer values local). Styles: the
+Used by `pipeline`, `flow` and `miners` (the default "The story" tab of a miner detail, `#m=<name>`; "All details" is `&tab=details`, and a `d=` link opens it; the earlier tabs are unchanged). Styles: the
+Used by `pipeline` and `flow` (the default "The story" tab; the earlier tabs are unchanged), `corpus` (the front "The story" tab, scoped: what the corpus is, papers by month, by layer, one chapter per project facet, most cited; the papers list sits behind the "Papers" tab, and any filter state in the hash opens it) and `sources` (the first tab: found where, yield per source, when, overlap, full texts by route, why some are missing, converters; whole pass, no scope). Styles: the
 "chapter kit" section of `kit.css`; tests: `test_hub_ui_chapters.py` (pure helpers, Node) and
-`test_hub_ui_chapters_pages.py` (built pages).
+`test_hub_ui_chapters_pages.py` (built pages), `test_hub_ui_story_corpus_sources.py` (Corpus and Sources stories).
 
 ## 7. Adding a page: the steps
 

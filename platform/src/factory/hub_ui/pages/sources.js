@@ -85,10 +85,11 @@ pre.sx-pre{background:var(--bg);border-radius:var(--r-s);padding:10px;font:400 1
   const sum = o => Object.values(o || {}).reduce((a, b) => a + b, 0);
 
   /* ---------- tabs and hash ---------- */
-  const TABS = [['search', 'Search and dedup'], ['acquisition', 'Full text'], ['conversion', 'Conversion'], ['documents', 'Study documents']];
-  const st = { tab: H.hash.get().get('tab') || 'search' };
-  if (!TABS.some(t => t[0] === st.tab)) st.tab = 'search';
+  const TABS = [['story', 'The story'], ['search', 'Search and dedup'], ['acquisition', 'Full text'], ['conversion', 'Conversion'], ['documents', 'Study documents']];
+  const st = { tab: H.hash.get().get('tab') || 'story' };
+  if (!TABS.some(t => t[0] === st.tab)) st.tab = 'story';
   const hp = () => H.hash.get();
+  let cleanup = null;
 
   main.innerHTML = header({ title: 'Sources', level: 1, kicker: 'Where the papers came from',
     sub: 'Searches, full texts, conversion and the study files.' }) +
@@ -104,11 +105,127 @@ pre.sx-pre{background:var(--bg);border-radius:var(--r-s);padding:10px;font:400 1
   };
   const show = () => {
     main.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tab === st.tab)));
-    H.hash.set({ tab: st.tab === 'search' ? '' : st.tab });
-    ({ search: renderSearch, acquisition: renderAcq, conversion: renderConv, documents: renderDocs })[st.tab]();
+    H.hash.set({ tab: st.tab === 'story' ? '' : st.tab });
+    if (cleanup) { cleanup(); cleanup = null; }
+    ({ story: renderStory, search: renderSearch, acquisition: renderAcq, conversion: renderConv, documents: renderDocs })[st.tab]();
     wire(body);
   };
   main.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { st.tab = b.dataset.tab; show(); });
+
+  /* ======================================================= THE STORY ======================================================= */
+  /* One chapter per question the payload can answer: what was found where, what each source gave, when, overlap,
+     full texts by route, why some are missing, conversion. A chapter whose data the payload lacks is left out.
+     Whole-pass figures: this page has no scope. Missing from the payload (not added here): which source each
+     duplicate or each included paper came from, the retrieval route per source, run durations. */
+  function renderStory() {
+    const CH = window.HUB_CH, num = CH.num, xofy = CH.xofy, pctT = CH.pctText;
+    const pretty = k => (H.pretty ? H.pretty(k) : k);
+    const inf = (h, l) => h ? info(h, l) : '';
+    const chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
+    const desc = rows => rows.slice().sort((a, b) => b.value - a.value);
+    const qs = SE.queries || [], ident = SE.identification || {}, tiles = SE.merge_tiles || {};
+    const dbs = ident.databases || {}, oth = ident.other || {};
+    const idTotal = sum(dbs) + sum(oth);
+    const SER = ['acc', 'inc', 'l-core', 'l-benchmark', 'l-applied', 'l-adjacent', 'exc', 'l-background'];
+
+    /* 1. found where */
+    const foundRows = desc([...Object.entries(dbs).map(([k, v]) => ({ label: pretty(k), value: v, of: idTotal, tone: 'acc' })),
+      ...Object.entries(oth).map(([k, v]) => ({ label: pretty(k), value: v, of: idTotal, tone: 'l-adjacent' }))]);
+    if (idTotal > 0) {
+      const live = foundRows.filter(r => r.value > 0), top = foundRows[0], dup = ident.duplicates_removed;
+      add({ id: 'found', kicker: 'Found', title: 'What was found where',
+        lead: `${num(idTotal)} records were identified from ${num(live.length)} source${live.length === 1 ? '' : 's'}; ${top.label} gave the most (${xofy(top.value, idTotal)})${dup == null ? '' : `; ${xofy(dup, idTotal, 'records were removed as duplicates')}`}.`,
+        count: `${num(idTotal)} identified`, info: inf(M.identification, 'About identification'),
+        body: CH.hbars(foundRows, { label: 'Records identified, by source', max: idTotal }) });
+    }
+
+    /* 2. what each source reported and what came back */
+    const bySrc = {};
+    qs.forEach(q => { const o = bySrc[q.source] = bySrc[q.source] || { q: 0, got: 0, rep: 0, repN: 0 }; o.q++; o.got += q.retrieved || 0; if (q.reported != null) { o.rep += q.reported; o.repN++; } });
+    const srcKeys = Object.keys(bySrc);
+    if (srcKeys.length) {
+      const rows = desc(srcKeys.map(k => { const o = bySrc[k], ok = o.repN > 0; return { label: pretty(k), value: o.got, of: ok ? o.rep : undefined, tone: 'acc', state: undefined, note: `${num(o.q)} quer${o.q === 1 ? 'y' : 'ies'}${ok ? '' : ', the source gave no total'}` }; }));
+      const rep = srcKeys.reduce((a, k) => a + bySrc[k].rep, 0), gotRep = srcKeys.reduce((a, k) => a + (bySrc[k].repN ? bySrc[k].got : 0), 0), short = qs.filter(q => (q.gap || 0) > 0).length;
+      add({ id: 'yield', kicker: 'Yield', title: 'What each source reported and what came back',
+        lead: `${num(qs.length)} quer${qs.length === 1 ? 'y' : 'ies'} ran on ${num(srcKeys.length)} source${srcKeys.length === 1 ? '' : 's'}; ${rep ? `${xofy(gotRep, rep, 'of the records the sources reported were retrieved')}` : 'no source reported a total'}; ${short ? `${num(short)} stopped short of the reported total` : 'none stopped short'}.`,
+        count: `${num(qs.length)} queries`, info: inf(M.yield, 'About the yield'),
+        body: CH.hbars(rows, { label: 'Records retrieved against the total each source reported' }) });
+    }
+
+    /* 3. when */
+    const dated = qs.filter(q => /^\d{4}-\d{2}-\d{2}/.test(q.at || ''));
+    if (dated.length) {
+      const day = q => q.at.slice(0, 10), t = s => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
+      const days = dated.map(day).sort(), span = Math.round((t(days[days.length - 1]) - t(days[0])) / 864e5) + 1, monthly = span > 120;
+      const keyOf = q => monthly ? day(q).slice(0, 7) : day(q);
+      const keys = [];
+      if (monthly) { const seen = new Set(dated.map(keyOf)); [...seen].sort().forEach(k => keys.push(k)); }
+      else for (let i = 0; i < span; i++) keys.push(new Date(t(days[0]) + i * 864e5).toISOString().slice(0, 10));
+      const srcs = [...new Set(dated.map(q => q.source))];
+      const series = srcs.map((s, i) => ({ key: s, label: pretty(s), tone: SER[i % SER.length], values: keys.map(k => dated.filter(q => q.source === s && keyOf(q) === k).reduce((a, q) => a + (q.retrieved || 0), 0)) }));
+      const per = keys.map((_, i) => series.reduce((a, s) => a + s.values[i], 0)), top = per.indexOf(Math.max(...per));
+      const fmtK = k => new Date(monthly ? k + '-01' : k).toLocaleDateString('en-GB', monthly ? { month: 'long', year: 'numeric', timeZone: 'UTC' } : { day: 'numeric', month: 'long', timeZone: 'UTC' });
+      add({ id: 'when', kicker: 'When', title: 'When the searches ran',
+        lead: `${num(dated.length)} quer${dated.length === 1 ? 'y' : 'ies'} ran over ${num(monthly ? keys.length : span)} ${monthly ? 'months' : 'days'}; the busiest ${monthly ? 'month' : 'day'} was ${fmtK(keys[top])} (${num(per[top])} records retrieved).`,
+        count: `${num(span)} day${span === 1 ? '' : 's'} span`,
+        body: CH.slot('when', 'Records retrieved per search date') + CH.legend(series.map(s => ({ label: s.label, tone: s.tone, n: s.values.reduce((a, b) => a + b, 0) }))),
+        draw: w => CH.columns({ width: w, label: 'Records retrieved per search date', unit: 'records', cats: keys.map(k => ({ label: monthly ? k : k.slice(5), long: fmtK(k) })), series }) });
+    }
+
+    /* 4. overlap and dedup */
+    const rules = Object.entries(tiles.by_rule || {}).filter(([, n]) => n > 0).map(([k, n]) => ({ label: k, value: n, of: tiles.active, tone: 'acc' }));
+    const dupN = ident.duplicates_removed;
+    if (tiles.active > 0 || (dupN != null && dupN > 0)) {
+      add({ id: 'overlap', kicker: 'Overlap', title: 'Where the sources overlapped',
+        lead: `${num(tiles.active || 0)} active merge${tiles.active === 1 ? '' : 's'} joined records of the same work${tiles.records_merged ? `, ${num(tiles.records_merged)} records in all` : ''}${dupN == null ? '' : `; ${xofy(dupN, idTotal, 'identified records were removed as duplicates')}`}${tiles.reverted ? `; ${num(tiles.reverted)} reverted` : ''}.`,
+        count: `${num(tiles.active || 0)} merges`, info: inf(M.dedup, 'About deduplication'),
+        body: (dupN != null && idTotal ? CH.hbars([{ label: 'Identified', value: idTotal, tone: 'mut' }, { label: 'Removed as duplicates', value: dupN, of: idTotal, tone: 'exc' }], { label: 'Identified and removed as duplicates', max: idTotal }) : '')
+          + (rules.length ? CH.hbars(desc(rules), { label: 'Active merges, by the rule that matched them', max: tiles.active }) + `<p class="ch-cap">Merges by matching rule: ${xofy(sum(Object.fromEntries(rules.map(r => [r.label, r.value]))), tiles.active, 'active merges')}.</p>` : '') });
+    }
+
+    /* 5. full texts by route */
+    if (AC.promoted > 0) {
+      const routes = Object.keys(AC.by_route || {}).map(k => ({ label: k, value: AC.by_route[k], of: AC.retrieved, tone: 'inc', tip: `${k}: ${AC.route_help && AC.route_help[k] ? AC.route_help[k] + '. ' : ''}${xofy(AC.by_route[k], AC.retrieved, 'full texts')}` }));
+      const topR = desc(routes)[0];
+      add({ id: 'fulltext', kicker: 'Full text', title: 'How the full texts were retrieved',
+        lead: `${xofy(AC.retrieved, AC.promoted, 'promoted papers have a full text')}; ${xofy(AC.not_retrieved, AC.promoted, 'could not be retrieved')} and ${xofy(AC.unsought, AC.promoted, 'are not yet sought')}${topR && topR.value > 0 ? `; ${topR.label} gave the most (${xofy(topR.value, AC.retrieved)})` : ''}.`,
+        count: `${num(AC.retrieved)} retrieved`, info: inf(M.funnel || M.acquisition, 'About full-text retrieval'),
+        body: CH.hbars([{ label: 'Promoted to full text', value: AC.promoted, tone: 'mut' }, { label: 'Retrieved', value: AC.retrieved, of: AC.promoted, tone: 'inc' },
+            { label: 'Not retrieved', value: AC.not_retrieved, of: AC.promoted, tone: 'exc' }, { label: 'Not yet sought', value: AC.unsought, of: AC.promoted, tone: 'dim' }], { label: 'Promoted papers by state', max: AC.promoted })
+          + (routes.length ? CH.hbars(desc(routes), { label: 'Full texts retrieved, by route', max: AC.retrieved }) : '') });
+    }
+
+    /* 6. why some are missing */
+    const miss = AC.works || [];
+    if (miss.length) {
+      const codes = {};
+      miss.forEach(w => new Set(Object.values(w.reasons || {}).map(v => String(v).split(' ')[0])).forEach(c => { codes[c] = (codes[c] || 0) + 1; }));
+      const rows = desc(Object.keys(codes).map(c => ({ label: c, value: codes[c], of: miss.length, tone: 'exc', note: (AC.reason_help || {})[c] || '' })));
+      const und = (AC.undeclared || []).length;
+      add({ id: 'missing', kicker: 'Missing', title: 'Why some full texts are missing',
+        lead: `${num(miss.length)} paper${miss.length === 1 ? ' has' : 's have'} no full text; the commonest result of a route was ${rows[0].label} (${xofy(rows[0].value, miss.length, 'papers')}); ${und ? `${num(und)} not yet declared by a deviation` : 'every one is declared by a deviation'}.`,
+        count: `${num(miss.length)} papers`, info: inf(M.acquisition, 'About missing full texts'),
+        body: CH.hbars(rows, { label: 'Papers without a full text, by the result a route gave', max: miss.length }) + `<p class="ch-cap">A paper counts once per result, however many routes gave it.</p>` });
+    }
+
+    /* 7. converted */
+    const docs = CV.documents || [];
+    if (docs.length) {
+      const by = {}; docs.forEach(d => { by[d.converter || 'unknown'] = (by[d.converter || 'unknown'] || 0) + 1; });
+      const rows = desc(Object.keys(by).map(k => ({ label: k, value: by[k], of: docs.length, tone: 'acc' })));
+      add({ id: 'converted', kicker: 'Converted', title: 'How the documents were converted',
+        lead: `${num(docs.length)} document${docs.length === 1 ? ' was' : 's were'} converted to Markdown by ${num(rows.length)} converter${rows.length === 1 ? '' : 's'}; ${rows[0].label} did the most (${xofy(rows[0].value, docs.length)}).`,
+        count: `${num(docs.length)} documents`, info: inf(M.conversion, 'About conversion'),
+        body: CH.hbars(rows, { label: 'Documents, by converter', max: docs.length }) });
+    }
+
+    if (!chs.length) { body.innerHTML = `<div id="sx-story"><p class="meta">No search, identification or retrieval figure is recorded yet, so there is no story to tell.</p></div>`; return; }
+    body.innerHTML = `<div id="sx-story"><p class="meta">${num(chs.length)} chapters, from the search to the converted documents. Whole-pass figures: no scope applies here.</p>`
+      + CH.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CH.chapter).join('') + '</div>';
+    const draw = {}; chs.forEach(c => { if (c.draw) draw[c.id] = c.draw; });
+    const view = CH.mount(body.querySelector('#sx-story'), { tip: H.tip, draw });
+    cleanup = () => view.destroy();
+  }
 
   /* ======================================================= SEARCH AND DEDUP ======================================================= */
   const ms = { q: '', rule: '', status: '', shown: 300 };
