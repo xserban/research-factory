@@ -96,6 +96,8 @@ def _lead(lid: str, state: str, text: str, **kw: Any) -> dict[str, Any]:
         "reason": kw.get("reason"),
         "note": kw.get("note"),
         "entry": None,
+        "recorded": kw.get("recorded"),
+        "decided": kw.get("decided"),
     }
 
 
@@ -125,28 +127,63 @@ def _hyp(hid: str, state: str, statement: str, review: str | None, **kw: Any) ->
         "gates": [],
         "abandon_reason": kw.get("abandon_reason"),
         "conclusion": kw.get("conclusion"),
+        "drafted": kw.get("drafted"),
+        "registered": kw.get("registered"),
+        "abandoned": kw.get("abandoned"),
+        "concluded": kw.get("concluded"),
+        "review_dates": kw.get("review_dates", []),
     }
+
+
+def _stamp(day: str, by: str = "alex", kind: str = "human") -> dict[str, str]:
+    return {"at": f"{day}T10:00:00+00:00", "by": by, "kind": kind}
 
 
 def _craft_hypotheses(ui: Path) -> dict[str, Any]:
     p: dict[str, Any] = _payload(ui, "hypotheses")
     items = [
-        _hyp("hyp_1", "draft", "Model A beats model B on findings.", None),
-        _hyp("hyp_2", "reviewed", "Prompt length hurts recall.", "register"),
+        _hyp(
+            "hyp_1",
+            "draft",
+            "Model A beats model B on findings.",
+            None,
+            drafted=_stamp("2026-11-23", "claude-1", "agent"),
+        ),
+        _hyp(
+            "hyp_2",
+            "reviewed",
+            "Prompt length hurts recall.",
+            "register",
+            drafted=_stamp("2026-11-23", "claude-1", "agent"),
+            review_dates=["2026-11-24T09:00:00+00:00"],
+        ),
         _hyp(
             "hyp_3",
             "registered",
             "Retrieval helps rare findings.",
             "register",
             conclusion="Kept: the balance of the evidence favours it.",
+            drafted=_stamp("2026-11-23", "claude-1", "agent"),
+            registered=_stamp("2026-11-24"),
+            concluded=_stamp("2026-11-28"),
+            review_dates=["2026-11-23T11:00:00+00:00"],
         ),
-        _hyp("hyp_4", "evaluated", "Larger crops help.", "revise", failed=["falsifier"]),
+        _hyp(
+            "hyp_4",
+            "evaluated",
+            "Larger crops help.",
+            "revise",
+            failed=["falsifier"],
+            drafted=_stamp("2026-11-24", "claude-1", "agent"),
+        ),
         _hyp(
             "hyp_5",
             "abandoned",
             "Pretraining is irrelevant.",
             "reject",
             abandon_reason="no-runnable-code",
+            drafted=_stamp("2026-11-24", "claude-1", "agent"),
+            abandoned=_stamp("2026-11-28"),
         ),
     ]
     p["hypotheses"] = {
@@ -174,10 +211,20 @@ def _craft_hypotheses(ui: Path) -> dict[str, Any]:
                     "Retrieval for rare findings",
                     decision="promote",
                     note="Matches RQ4.",
+                    recorded=_stamp("2026-11-23", "claude-1", "agent"),
+                    decided=_stamp("2026-11-24"),
                 )
             ],
             "parked": [
-                _lead("led_k", "parked", "Tokenizer effects", decision="park", note="Later.")
+                _lead(
+                    "led_k",
+                    "parked",
+                    "Tokenizer effects",
+                    decision="park",
+                    note="Later.",
+                    recorded=_stamp("2026-11-23", "claude-1", "agent"),
+                    decided=_stamp("2026-11-28"),
+                )
             ],
             "discarded": [
                 _lead(
@@ -292,6 +339,7 @@ def test_hypotheses_story_chapters_and_numbers_equal_the_payload(
         "ch-evidence",
         "ch-reviews",
         "ch-outcomes",
+        "ch-time",
         "ch-engine",
     ]
     kicks = re.findall(r'class="ch-kick">(\d\d) ·', dom)
@@ -327,6 +375,15 @@ def test_hypotheses_story_chapters_and_numbers_equal_the_payload(
     assert "30 observations" in flat and "6 leads" in flat
     # proposals stay labelled
     assert "proposal" in flat.lower()
+    # who decided: the recorded actor, human first
+    assert "alex" in flat and "2 of 2 decisions are by a human" in flat
+    # over time: 5 drafted, 1 registered, 1 concluded, 1 abandoned; 2 dated reviews; 2 leads recorded, 2 decided
+    assert "Over time" in flat and "2026-11-23" in dom and "2026-11-28" in dom
+    assert "5 hypotheses drafted" in flat and "2 dated reviews" in flat
+    assert "Drafted 5" in flat and "Registered 1" in flat and "Concluded 1" in flat
+    assert "Reviews 2" in flat and "Leads recorded 2" in flat and "Leads decided 2" in flat
+    # the old "date is missing" caveat is gone
+    assert "date on leads, hypotheses" not in flat
 
 
 def test_hypotheses_story_leaves_out_what_the_payload_lacks(
@@ -346,6 +403,26 @@ def test_hypotheses_story_leaves_out_what_the_payload_lacks(
     ids = _chapters(dom)
     assert "ch-outcomes" not in ids and "ch-reviews" not in ids and "ch-evidence" not in ids
     assert ids[0] == "ch-status" and "ch-balance" in ids
+
+
+def test_hypotheses_story_without_dates_works_as_before(
+    hyp: tuple[Path, dict[str, Any]], tmp_path: Path
+) -> None:
+    ui, p = hyp
+    for h in p["hypotheses"]["items"]:
+        for k in ("drafted", "registered", "abandoned", "concluded"):
+            h.pop(k, None)
+        h.pop("review_dates", None)
+    for group in p["leads"]["by_state"].values():
+        for lead in group:
+            lead.pop("recorded", None)
+            lead.pop("decided", None)
+    _rewrite(ui, "hypotheses", p)
+    dom = _dom(f"file://{ui}/hypotheses.html", tmp_path)
+    ids = _chapters(dom)
+    assert "ch-time" not in ids and ids[0] == "ch-status"
+    flat = _text(dom)
+    assert "Matches RQ4." in flat and "decisions are by a human" not in flat
 
 
 def test_hypotheses_story_of_an_empty_project_says_what_is_missing(
@@ -407,6 +484,8 @@ def _pair(
     a: tuple[str, str],
     b: tuple[str, str],
     kinds: tuple[str, str],
+    proposed: str | None = None,
+    decided: tuple[str, str, str, str] | None = None,
 ) -> dict[str, Any]:
     sa = _side(a[0], f"Paper {a[0]}", a[1], kinds[0], "higher", topic_about)
     sb = _side(b[0], f"Paper {b[0]}", b[1], kinds[1], "lower", topic_about)
@@ -424,6 +503,18 @@ def _pair(
             "confirm": f"factory contradictions confirm {n}",
             "reject": f"factory contradictions reject {n}",
         },
+        "proposed": None
+        if proposed is None
+        else {"at": f"{proposed}T10:00:00Z", "by": "claude-1", "kind": "agent"},
+        "decided": None
+        if decided is None
+        else {
+            "at": f"{decided[0]}T10:00:00Z",
+            "by": decided[1],
+            "kind": "human",
+            "decision": decided[2],
+            "rationale": decided[3],
+        },
     }
 
 
@@ -438,6 +529,8 @@ def _craft_contradictions(ui: Path) -> dict[str, Any]:
             ("w1", "r1"),
             ("w2", "r2"),
             ("performance", "performance"),
+            "2026-11-23",
+            ("2026-11-24", "alex", "confirm", "Same metric, different data."),
         ),
         _pair(
             2,
@@ -447,6 +540,8 @@ def _craft_contradictions(ui: Path) -> dict[str, Any]:
             ("w1", "r1"),
             ("w3", "r3"),
             ("performance", "cost"),
+            "2026-11-23",
+            ("2026-11-28", "alex", "confirm", "Both measure latency."),
         ),
         _pair(
             4,
@@ -459,7 +554,17 @@ def _craft_contradictions(ui: Path) -> dict[str, Any]:
         ),
     ]
     t2 = [
-        _pair(3, "2026-11-24", "rejected", "latency", ("w2", "r6"), ("w3", "r7"), ("cost", "cost")),
+        _pair(
+            3,
+            "2026-11-24",
+            "rejected",
+            "latency",
+            ("w2", "r6"),
+            ("w3", "r7"),
+            ("cost", "cost"),
+            "2026-11-24",
+            ("2026-11-28", "sam", "reject", "Different units."),
+        ),
         _pair(5, "2026-11-28", "proposed", "latency", ("w5", "r8"), ("w6", "r9"), ("cost", "cost")),
         _pair(6, "2026-11-28", "stale", "latency", ("w1", "r10"), ("w6", "r11"), ("cost", "cost")),
     ]
@@ -522,9 +627,16 @@ def test_contradictions_story_chapters_and_numbers_equal_the_payload(
         and "claim of w1 r1" in flat
         and f"2 of 6 · {pct(2, 6)}" in flat
     )
-    # over time: dates from the pair ids, stacked by state
+    # over time: proposed against decided per day, from the recorded times
     for d in ("2026-11-23", "2026-11-24", "2026-11-28"):
         assert d in dom, d
+    assert "3 pairs were decided" in flat and "median 4 days" in flat
+    assert "Proposed 6" in flat and "Decided 3" in flat
+    # who decided: recorded actors, humans first; the rationale is shown
+    assert "3 of 3 decisions are by a human" in flat
+    assert "alex" in flat and "sam" in flat
+    assert "Same metric, different data." in flat and "Different units." in flat
+    assert "does not say who decided" not in flat
 
 
 def test_contradictions_story_leaves_out_what_the_payload_lacks(
@@ -534,6 +646,7 @@ def test_contradictions_story_leaves_out_what_the_payload_lacks(
     for t in p["topics"]:
         for pair in t["pairs"]:
             pair["id"] = "undated-" + pair["id"][-1]
+            pair["proposed"] = pair["decided"] = None
             pair["a"]["claim_type"] = pair["b"]["claim_type"] = ""
             pair["a"]["direction"] = pair["b"]["direction"] = ""
     _rewrite(ui, "contradictions", p)
@@ -541,6 +654,21 @@ def test_contradictions_story_leaves_out_what_the_payload_lacks(
     ids = _chapters(dom)
     assert "ch-time" not in ids and "ch-kinds" in ids  # topics remain
     assert ids[:2] == ["ch-pairs", "ch-resolution"]
+
+
+def test_contradictions_story_with_old_payload_reads_dates_from_ids(
+    con: tuple[Path, dict[str, Any]], tmp_path: Path
+) -> None:
+    ui, p = con
+    for t in p["topics"]:
+        for pair in t["pairs"]:
+            pair.pop("proposed", None)
+            pair.pop("decided", None)
+    _rewrite(ui, "contradictions", p)
+    dom = _dom(f"file://{ui}/contradictions.html", tmp_path)
+    assert _chapters(dom) == ["ch-pairs", "ch-resolution", "ch-kinds", "ch-works", "ch-time"]
+    flat = _text(dom)
+    assert "2026-11-23" in dom and "median" not in flat and "decisions are by a human" not in flat
 
 
 def test_contradictions_story_of_an_empty_project_says_what_is_missing(
