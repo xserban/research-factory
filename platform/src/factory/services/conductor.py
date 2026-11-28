@@ -49,6 +49,7 @@ from factory.model.conductor import (
 from factory.model.levels import AutonomyLevel
 from factory.modules.contract import PolicyKind
 from factory.services import review_loop, runner
+from factory.services.call_memo import entering
 from factory.services.context import Project
 from factory.services.project import project_levels
 
@@ -933,6 +934,33 @@ def advance(
     automatic: Automatic | None = None,
     reconcile: Reconcile | None = None,
 ) -> ConductorStatus:
+    """`_advance` inside one memo scope (`call_memo`): a step decision reads the pending units
+    several times, and each read re-ran dedup over the corpus (shakedown la-brief-5: 12-19 min
+    per advance on 13k works). An event recorded meanwhile drops the memo, so no read is stale."""
+    with entering():
+        return _advance(
+            project,
+            retry=retry,
+            start_run=start_run,
+            pending=pending,
+            gate_closed=gate_closed,
+            escalate=escalate,
+            automatic=automatic,
+            reconcile=reconcile,
+        )
+
+
+def _advance(
+    project: Project,
+    *,
+    retry: bool = False,
+    start_run: StartRun | None = None,
+    pending: PendingUnits | None = None,
+    gate_closed: GateClosed | None = None,
+    escalate: Escalate | None = None,
+    automatic: Automatic | None = None,
+    reconcile: Reconcile | None = None,
+) -> ConductorStatus:
     """Take the open conductor run one step further and return its status. First closes the
     conductor's own open run when the runner has recorded its outcome. A run with no recorded
     outcome is reconciled first (`runner.finish_lost`): a run started by an earlier CLI process
@@ -1123,6 +1151,17 @@ def conductor_status(
     gate_closed: GateClosed | None = None,
 ) -> ConductorStatus:
     """The status of the latest conductor run (read-only): where it is and why it stopped."""
+    with entering():
+        return _status(project, retry=retry, pending=pending, gate_closed=gate_closed)
+
+
+def _status(
+    project: Project,
+    *,
+    retry: bool = False,
+    pending: PendingUnits | None = None,
+    gate_closed: GateClosed | None = None,
+) -> ConductorStatus:
     trail = _load(project)
     if trail is None:
         done = [

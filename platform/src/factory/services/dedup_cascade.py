@@ -26,7 +26,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz, process
 
 from factory.model.dedup_keys import first_surname, strong_keys, title_bucket_key
 from factory.model.work import Work, WorkType
@@ -273,17 +273,31 @@ def dedup(
         by_year[work.dates.year].append(work)
 
     titles = {w.id: normalize_title(w.title) for w in works}
+    # token_sort_ratio is ratio over the tokens sorted; sorting each title once lets the C
+    # extractor scan a bucket per title, so only the pairs at or above the threshold reach the
+    # Python loop below (identical titles score 100, so they are among them). The pairs and their
+    # order are the same as comparing every pair (shakedown la-brief-5: 13k works took 130 s).
+    sorted_titles = {key: " ".join(sorted(t.split())) for key, t in titles.items()}
     compared = 0
     for year, bucket in by_year.items():
         candidates = list(bucket)
         if year is not None:
             for offset in range(1, YEAR_WINDOW + 1):
                 candidates += by_year.get(year + offset, [])
+        candidate_titles = [sorted_titles[w.id] for w in candidates]
         for i, left in enumerate(bucket):
             compared += 1
             if progress is not None:
                 progress(compared, len(works))
-            for right in candidates[i + 1 :]:
+            rest = candidates[i + 1 :]
+            hits = process.extract(
+                sorted_titles[left.id],
+                candidate_titles[i + 1 :],
+                scorer=fuzz.ratio,
+                score_cutoff=TITLE_SIMILARITY_THRESHOLD,
+                limit=None,
+            )
+            for right in (rest[index] for index in sorted(hit[2] for hit in hits)):
                 if left.id == right.id or union.find(left.id) == union.find(right.id):
                     continue
                 if (
