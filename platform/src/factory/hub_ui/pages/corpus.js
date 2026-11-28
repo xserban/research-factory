@@ -126,7 +126,7 @@ const dnaHTML = w => `<span class="dna" data-dna="${esc(w.id)}">${SEGS.map(([k])
 const tipDNA = w => `<div style="font-weight:600;margin-bottom:4px">DNA</div>` + SEGS.map(([k, l]) => `<div style="font-size:12px"><span class="dot" style="background:${colorOf(k, sv(w, k))};margin-right:6px"></span>${esc(l)} · <b>${esc(segName(k, sv(w, k)))}</b></div>`).join('');
 
 /* ---------- state and URL hash ---------- */
-const ST = {view: 'list', grp: K_TECH, sort: 'new', rev: false, q: '', cite: 0, ft: false, id: '', f: {}, sel: new Set(), fq: {}, all: {}, cur: -1, lnAll: false, month: ''};
+const ST = {tab: 'story', view: 'list', grp: K_TECH, sort: 'new', rev: false, q: '', cite: 0, ft: false, id: '', f: {}, sel: new Set(), fq: {}, all: {}, cur: -1, lnAll: false, month: ''};
 const GD = new Set([K_TECH, 'stage', 'cites']);
 const VIEWS = [['list','List'],['timeline','Timeline'],['chrono','Chronology'],['lineage','Lineage'],['graph','Graph']];
 const SORTS = [['new','Date, newest first'],['old','Date, oldest first'],['cited','Most cited here'],['title','Title A to Z']];
@@ -142,11 +142,16 @@ function readHash() {
   setQ(p.get('q') || ''); ST.cite = parseInt(p.get('cite'), 10) || 0; ST.ft = p.get('ft') === '1'; ST.month = /^\d{4}-\d{2}$/.test(p.get('month') || '') ? p.get('month') : '';
   ST.f = {}; for (const [k] of DD) { const v = (p.get(k) || '').split(/[~,]/).filter(Boolean); if (v.length) ST.f[k] = new Set(v); }
   ST.id = p.get('id') || '';
+  /* The story is the front tab; any filter or view state in the hash (an old link) keeps the papers open. */
+  const state = ['view', 'grp', 'sort', 'rev', 'q', 'cite', 'ft', 'month', 'id', ...DD.map(x => x[0])].some(k => p.get(k));
+  ST.tab = p.get('tab') === 'story' ? 'story' : p.get('tab') === 'papers' ? 'papers' : state ? 'papers' : 'story';
 }
 function writeHash() {
   const o = {view: ST.view === 'list' ? null : ST.view, grp: ST.grp === K_TECH ? null : ST.grp, sort: ST.sort === 'new' ? null : ST.sort,
     rev: ST.rev ? 1 : null, q: ST.q || null, cite: ST.cite || null, ft: ST.ft ? 1 : null, month: ST.month || null, id: ST.id || null};
   for (const [k] of DD) o[k] = ST.f[k] && ST.f[k].size ? [...ST.f[k]].join('~') : null;
+  const state = Object.values(o).some(v => v);
+  o.tab = ST.tab === 'story' ? (state ? 'story' : null) : (state ? null : 'papers');
   HUB.hash.set(o);
 }
 
@@ -403,10 +408,91 @@ function openWork(w, silent) {
 }
 function closeWork() { ST.id = ''; $('#cdet').removeAttribute('open'); writeHash(); }
 
+/* ---------- the story: chapters over the papers in scope (HUB_CH kit; the scope bar narrows every count) ---------- */
+const CHK = window.HUB_CH, LTONE = {core: 'l-core', benchmark: 'l-benchmark', applied: 'l-applied', adjacent: 'l-adjacent', background: 'l-background', unlayered: 'dim'};
+let storyView = null, storySig = '';
+const monthName = (m, long) => new Date(m + '-01').toLocaleDateString('en-GB', {month: long ? 'long' : 'short', year: long ? 'numeric' : '2-digit', timeZone: 'UTC'});
+function renderStory() {
+  const host = $('#cstory'), ins = W.filter(w => INS.has(w.id)), N = ins.length, all = W.length;
+  const sig = [N, all, SCOPE.format(SCOPE.current()), SCOPE.includeUndated()].join('|');
+  if (sig === storySig && host.firstChild) return;
+  storySig = sig;
+  if (storyView) { storyView.destroy(); storyView = null; }
+  const num = CHK.num, xofy = CHK.xofy, chs = [], add = c => { c.n = chs.length + 1; chs.push(c); }, draw = {};
+  const desc = rows => rows.slice().sort((a, b) => b.value - a.value);
+  const pr = (d.shell && d.shell.prisma) || {}, ident = pr.identified;
+  const goPapers = '<p class="ch-cap"><button type="button" class="chip" data-goto="papers">Open the papers</button></p>';
+
+  /* 1. what the corpus is */
+  const withDoc = ins.filter(w => w.doc).length;
+  add({id: 'corpus', kicker: 'The corpus', title: 'What the corpus is',
+    lead: `${num(all)} papers are included${ident > 0 ? `, of ${num(ident)} records identified (${CHK.pctText(all, ident)})` : ''}${N === all ? '' : `; ${xofy(N, all, 'are in the chosen scope')}`}.`,
+    count: `${num(N)} in scope`,
+    body: N === 0 ? `<p class="meta scope-empty-state">No paper falls in this scope. <button type="button" class="btn" data-scope-reset>Reset the scope</button></p>`
+      : CHK.hbars([ident > 0 ? {label: 'Identified', value: ident, tone: 'mut'} : null, {label: 'Included', value: all, of: ident > 0 ? ident : undefined, tone: 'inc'},
+          N === all ? null : {label: 'In scope', value: N, of: all, tone: 'acc'}, {label: 'With a converted full text', value: withDoc, of: N, tone: 'acc'}],
+          {label: 'Identified, included, in scope', max: ident > 0 ? ident : all}) + goPapers});
+  if (N > 0) {
+    /* 2. papers by month */
+    const mc = {}; let undated = 0;
+    for (const w of ins) { const m = w.month || (w.published || '').slice(0, 7); if (/^\d{4}-\d{2}$/.test(m)) mc[m] = (mc[m] || 0) + 1; else undated++; }
+    const have = Object.keys(mc).sort();
+    if (have.length) {
+      const idx = m => +m.slice(0, 4) * 12 + +m.slice(5, 7) - 1, a = idx(have[0]), z = idx(have[have.length - 1]);
+      const ms = z - a < 240 ? Array.from({length: z - a + 1}, (_, i) => { const j = a + i; return String(Math.floor(j / 12)).padStart(4, '0') + '-' + String(j % 12 + 1).padStart(2, '0'); }) : have;
+      const top = have.reduce((b, m) => mc[m] > mc[b] ? m : b, have[0]), nDated = N - undated;
+      add({id: 'months', kicker: 'By month', title: 'When the papers appeared',
+        lead: `${num(nDated)} dated paper${nDated === 1 ? '' : 's'} over ${num(ms.length)} month${ms.length === 1 ? '' : 's'}, ${monthName(have[0], true)} to ${monthName(have[have.length - 1], true)}; the busiest month was ${monthName(top, true)} (${num(mc[top])})${undated ? `; ${num(undated)} have no month` : ''}.`,
+        count: `${num(nDated)} dated`, body: CHK.slot('months', 'Papers per month')});
+      draw.months = w => CHK.columns({width: w, label: 'Papers per month', unit: 'papers', cats: ms.map(m => ({label: monthName(m), long: monthName(m, true)})), series: [{key: 'n', label: 'Papers', tone: 'acc', values: ms.map(m => mc[m] || 0)}]});
+    }
+    /* 3. by layer (zeros kept: every layer of the order and of the corpus) */
+    const wl = w => w.layer || 'unlayered', extra = [...new Set(W.map(wl))].filter(l => !LORD.includes(l)).sort((a, b) => W.filter(w => wl(w) === b).length - W.filter(w => wl(w) === a).length);
+    const lorder = [...LORD.filter(l => l !== 'unlayered'), ...extra.filter(l => l !== 'unlayered'), 'unlayered'];
+    if (W.some(w => wl(w) !== 'unlayered')) {
+      const lc = {}; ins.forEach(w => { lc[wl(w)] = (lc[wl(w)] || 0) + 1; });
+      const rows = lorder.map(l => ({label: H.layerLabel(l), value: lc[l] || 0, of: N, tone: LTONE[l] || 'acc'})), big = desc(rows)[0];
+      add({id: 'layers', kicker: 'By layer', title: 'How the papers sort into layers',
+        lead: `${big.label} is the largest layer: ${xofy(big.value, N, 'papers')}; ${num(rows.filter(r => r.value === 0).length)} of ${num(rows.length)} layers have no paper in scope.`,
+        count: `${num(rows.length)} layers`, info: HUB.info('<b>Layers</b>' + LAYER_NOTE('layer'), 'About layers'),
+        body: CHK.hbars(rows, {label: 'Papers in scope, by layer', max: N})});
+    }
+    /* 4... one chapter per project facet (the payload's own; the layer and the month have their chapters) */
+    let fi = 0;
+    for (const x of DD) {
+      const k = x[0], vals = ORD[k] || [];
+      if (k === 'layer' || k === 'year' || !vals.length) continue;
+      const cnt = {}; ins.forEach(w => w._d[k].forEach(v => { cnt[v] = (cnt[v] || 0) + 1; }));
+      const coded = ins.filter(w => w._d[k].length).length, SHOW = 12, shown = vals.slice(0, SHOW);
+      const rows = shown.map(v => ({label: lab(k, v), value: cnt[v] || 0, of: N, tone: 'acc'}));
+      rows.push({label: 'Not coded', value: N - coded, of: N, tone: 'dim'});
+      const best = desc(vals.map(v => ({label: lab(k, v), value: cnt[v] || 0})))[0], hid = vals.length - shown.length;
+      add({id: 'facet-' + (++fi), kicker: x[2], label: x[1], title: x[1],
+        lead: coded ? `${xofy(coded, N, 'papers have a value for ' + x[1].toLowerCase())}; the most common is ${best.label} (${num(best.value)}).` : `No paper in scope has a value for ${x[1].toLowerCase()}.`,
+        count: `${num(vals.length)} value${vals.length === 1 ? '' : 's'}`, info: HUB.info(`<b>${esc(x[1])}</b><p>${esc((dsrc[k] && dsrc[k].description) || x[4] || (x[3] && HUB.GLOSSARY[x[3]] ? HUB.GLOSSARY[x[3]][1] : '') || 'A categorical field of one of the project’s miners.')}</p>`, 'About ' + x[1]),
+        body: CHK.hbars(rows, {label: x[1] + ', papers in scope', max: N}) + (hid > 0 ? `<p class="ch-cap">${num(hid)} more value${hid === 1 ? '' : 's'} not shown (the facet list on the papers tab has them all).</p>` : '')});
+    }
+    /* last. most cited here */
+    const cited = ins.filter(w => w.cited_in_corpus > 0).sort((a, b) => b.cited_in_corpus - a.cited_in_corpus || a.title.localeCompare(b.title)), unknown = ins.filter(w => w.cited_in_corpus == null).length;
+    if (cited.length) {
+      const t = cited[0];
+      add({id: 'cited', kicker: 'Most cited', title: 'Which papers the others cite',
+        lead: `${xofy(cited.length, N, 'papers are cited by another paper of the corpus')}; the most cited is “${CHK.shortTitle(t.title, 60)}” (${num(t.cited_in_corpus)} citing papers).`,
+        count: `top ${num(Math.min(10, cited.length))}`, info: HUB.info(esc(citeNote()), 'About citations'),
+        body: CHK.hbars(cited.slice(0, 10).map(w => ({label: CHK.shortTitle(w.title, 60), value: w.cited_in_corpus, tone: 'acc', href: '#id=' + encodeURIComponent(w.id), tip: `${w.title}: ${num(w.cited_in_corpus)} citing papers`})), {label: 'Most cited papers in scope', unit: 'citing papers'})
+          + `<p class="ch-cap">Counts cover the papers whose reference list was read${unknown ? `; ${num(unknown)} papers in scope have no count yet, which is not a zero` : ''}.</p>`});
+    }
+  }
+  host.innerHTML = `<p class="meta">${num(chs.length)} chapter${chs.length === 1 ? '' : 's'}. Counts follow the scope bar; the facet chapters are this project’s own facets.</p>` + CHK.nav(chs.map(c => ({id: c.id, n: c.n, label: CHK.shortTitle(c.label || c.kicker, 18)}))) + chs.map(CHK.chapter).join('');
+  storyView = CHK.mount(host, {tip: H.tip, draw});
+}
+
 /* ---------- render ---------- */
 function render() {
   if (gstop) gstop();
-  applyScope(); SCOPE.renderLine($('#cscope'), SRES, {});
+  applyScope(); SCOPE.renderLine($('#cscope'), SRES, {}); SCOPE.renderLine($('#cscopeS'), SRES, {});
+  $('#tabSeg').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === ST.tab));
+  $('#cpapers').hidden = ST.tab !== 'papers'; $('#cstory').hidden = ST.tab !== 'story'; renderStory();
   const ws = W.filter(w => ok(w)); paintFacets(); paintBar(ws);
   $('#viewSeg').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === ST.view));
   $('#cq').value !== ST.q && ($('#cq').value = ST.q); $('#sortby').value = ST.sort; $('#grp').value = ST.grp; $('#rev').setAttribute('aria-pressed', ST.rev);
@@ -422,7 +508,11 @@ function mark() { document.querySelectorAll('.cr.cur').forEach(r => r.classList.
 
 /* ---------- page shell ---------- */
 const infoPage = `<b>What it shows</b> The included papers, with what the miners read from each one.<p><span class="k">How to read it.</span> Tick values on the left to narrow every view; the counts update as you go. Open a paper to see each value beside the sentence it came from. List, Timeline, Chronology, Lineage and Graph are five ways to look at the same filtered set.</p><p><span class="k">How it's computed.</span> Counts come from the corpus payload. Search looks in titles, abstracts and the quotes. Select papers to download their ids for the factory export command.</p><p>Other pages link here with a filter in the address (for example <span class="mono">#technique=…</span>, <span class="mono">#month=2025-03</span> or <span class="mono">#id=…</span>); the filters shown above the list are those in force, and each can be removed.</p>`;
-$('#main').innerHTML = H.header({title: 'Corpus', level: 1, infoHtml: infoPage, sub: 'Filter the papers, then open one to see each value with its quote.'}) + `
+$('#main').innerHTML = H.header({title: 'Corpus', level: 1, infoHtml: infoPage, sub: 'The story of the corpus, then the papers to filter and open.'}) + `
+<div class="ctool"><span class="seg" id="tabSeg" role="tablist" aria-label="Corpus view"><button type="button" role="tab" data-t="story">The story</button><button type="button" role="tab" data-t="papers">Papers</button></span></div>
+<div id="cscopeS"></div>
+<div id="cstory" aria-live="polite"></div>
+<div id="cpapers" hidden>
 <div class="ctool"><input type="text" class="q" id="cq" placeholder="Search titles, abstracts and quotes" aria-label="Search titles, abstracts and quotes"><span class="kbd" title="Press f to search">f</span>
  <span class="seg" id="viewSeg">${VIEWS.map(v => `<button type="button" data-v="${v[0]}">${v[1]}</button>`).join('')}</span><button type="button" class="btn ftoggle" id="ftog">Filters</button></div>
 <div class="ctool"><label>Group by <select id="grp">${DD.map(x => `<option value="${esc(x[0])}">${esc(x[1])}</option>`).join('')}<option value="none">None</option></select></label>
@@ -432,7 +522,8 @@ $('#main').innerHTML = H.header({title: 'Corpus', level: 1, infoHtml: infoPage, 
 <div class="cbar" id="cbar"></div>
 <div class="csel"><button type="button" class="btn" id="xall">Select all in filter</button><button type="button" class="btn primary" id="xgo" disabled>Export selected (0)</button><button type="button" class="btn" id="xclr">Clear</button><span class="meta" id="xmsg"></span><span id="xact"></span></div>
 <div class="cwrap"><aside class="cside" id="cside" aria-label="Filters">${sideSkeleton()}</aside><section id="cv" aria-live="polite"></section></div>
-<p class="note cfoot">${HUB.info(esc(H.SETS_NOTE), 'About the paper sets')}<span class="meta">About these sets</span></p>`;
+<p class="note cfoot">${HUB.info(esc(H.SETS_NOTE), 'About the paper sets')}<span class="meta">About these sets</span></p>
+</div>`;
 document.body.insertAdjacentHTML('beforeend', '<aside id="cdet" aria-label="Paper"></aside>');
 refreshColors(); readHash();
 
@@ -447,6 +538,11 @@ $('#cbar').addEventListener('click', e => { const b = e.target.closest('.chip');
   if (b.dataset.k) ST.f[b.dataset.k].delete(b.dataset.v); else if (b.dataset.x === 'q') setQ(''); else if (b.dataset.x === 'cite') ST.cite = 0; else if (b.dataset.x === 'ft') ST.ft = false; else if (b.dataset.x === 'month') ST.month = ''; else if (b.dataset.x === 'all') { ST.f = {}; setQ(''); ST.cite = 0; ST.ft = false; ST.month = ''; }
   render(); });
 $('#cq').oninput = e => { setQ(e.target.value); render(); };
+$('#tabSeg').onclick = e => { const b = e.target.closest('button'); if (b) { ST.tab = b.dataset.t; render(); } };
+$('#cstory').addEventListener('click', e => {
+  if (e.target.closest('[data-scope-reset]')) { SCOPE.reset(); return; }
+  const g = e.target.closest('[data-goto]'); if (g) { ST.tab = g.dataset.goto; render(); return; }
+  const a = e.target.closest('a[href^="#id="]'); if (a) { e.preventDefault(); const w = idMap.get(decodeURIComponent(a.getAttribute('href').slice(4))); if (w) openWork(w); } });
 $('#viewSeg').onclick = e => { const b = e.target.closest('button'); if (b) { ST.view = b.dataset.v; render(); } };
 $('#grp').onchange = e => { ST.grp = e.target.value; render(); }; $('#sortby').onchange = e => { ST.sort = e.target.value; render(); };
 $('#rev').onclick = () => { ST.rev = !ST.rev; render(); }; $('#cite').oninput = e => { ST.cite = parseInt(e.target.value, 10) || 0; render(); }; $('#ft').onchange = e => { ST.ft = e.target.checked; render(); };
@@ -488,8 +584,8 @@ document.addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'Escape' && $('#cdet').hasAttribute('open') && !$('#drawer').hasAttribute('open')) { closeWork(); return; }
   if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
-  if (e.key === 'f') { e.preventDefault(); $('#cq').focus(); return; }
-  if (ST.view !== 'list' || !VIS.length) return;
+  if (e.key === 'f') { e.preventDefault(); if (ST.tab !== 'papers') { ST.tab = 'papers'; render(); } $('#cq').focus(); return; }
+  if (ST.tab !== 'papers' || ST.view !== 'list' || !VIS.length) return;
   if (e.key === 'j' || e.key === 'k') { ST.cur = Math.max(0, Math.min(VIS.length - 1, ST.cur + (e.key === 'j' ? 1 : -1))); mark(); }
   else if (e.key === 'Enter' && VIS[ST.cur]) openWork(idMap.get(VIS[ST.cur]));
   else if (e.key === 'x' && VIS[ST.cur]) { const id = VIS[ST.cur]; ST.sel.has(id) ? ST.sel.delete(id) : ST.sel.add(id); const r = document.querySelector(`.cr[data-id="${CSS.escape(id)}"]`); if (r) { r.setAttribute('aria-selected', ST.sel.has(id)); r.querySelector('input.xs').checked = ST.sel.has(id); } paintBar(W.filter(w => ok(w))); } });
