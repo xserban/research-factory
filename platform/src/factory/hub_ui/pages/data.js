@@ -111,12 +111,15 @@ td button[data-unread]{height:26px;padding:0 10px;font-size:var(--t-xs)}
   const loadGrid = m => gridCache.has(m) ? Promise.resolve(gridCache.get(m)) : HUB.load(['grid-' + m]).then(x => { gridCache.set(m, x['grid-' + m]); return x['grid-' + m]; });
 
   /* ---------- state (hash) ---------- */
-  const S = {view: 'grid', filters: [], hidden: new Set(), sort: null, page: 0, cur: {r: 0, c: 0}, miner: DEFAULT_MINER, minerMissing: false};
+  const S = {tab: 'story', view: 'grid', filters: [], hidden: new Set(), sort: null, page: 0, cur: {r: 0, c: 0}, miner: DEFAULT_MINER, minerMissing: false};
   const PS = 100;
   let hashPending = null;
   function readHash() {
     const h = H.hash.get();
     if (['grid', 'coverage', 'holes'].includes(h.get('view'))) S.view = h.get('view');
+    /* The story is the front tab; any page-state key in the hash (an old link) opens the earlier views. */
+    const state = ['view', 'miner', 'f', 'hide', 'sort', 'p'].some(k => h.get(k));
+    S.tab = h.get('tab') === 'details' ? 'details' : h.get('tab') === 'story' ? 'story' : state ? 'details' : 'story';
     const mi = h.get('miner');
     if (mi) { if (MANIFEST.has(mi)) S.miner = mi; else S.minerMissing = true; }
     hashPending = h;
@@ -132,9 +135,12 @@ td button[data-unread]{height:26px;padding:0 10px;font-size:var(--t-xs)}
     S.page = +h.get('p') || 0;
   }
   function writeHash() {
-    H.hash.set({view: S.view === 'grid' ? '' : S.view, miner: S.miner && S.miner !== DEFAULT_MINER ? S.miner : '',
+    const o = {view: S.view === 'grid' ? '' : S.view, miner: S.miner && S.miner !== DEFAULT_MINER ? S.miner : '',
       f: S.filters.length ? JSON.stringify(S.filters.map(f => [f.col, f.val])) : '',
-      hide: S.hidden.size ? [...S.hidden].join(',') : '', sort: S.sort ? S.sort.col + '|' + (S.sort.dir < 0 ? 'd' : 'a') : '', p: S.page ? S.page : ''});
+      hide: S.hidden.size ? [...S.hidden].join(',') : '', sort: S.sort ? S.sort.col + '|' + (S.sort.dir < 0 ? 'd' : 'a') : '', p: S.page ? S.page : ''};
+    const state = Object.values(o).some(v => v);
+    o.tab = S.tab === 'story' ? (state ? 'story' : '') : (state ? '' : 'details');
+    H.hash.set(o);
   }
   readHash();
 
@@ -192,10 +198,19 @@ td button[data-unread]{height:26px;padding:0 10px;font-size:var(--t-xs)}
     coverage: `<b>What it shows</b>Which miner has read which paper.<p><span class=k>How to read it.</span> Each row is a miner, each thin column a paper, grouped by layer and then by month. Bright cells were also read by the check reading (${term('passB', 'pass B')}); dim cells were read once. Hover a cell or move through the map with the arrow keys to see the paper; Enter opens it. The table below lists the same counts and the papers each miner has not read.</p><p><span class=k>How it's computed.</span> ${esc(M.coverage.methods)}</p>`,
     holes: `<b>What it shows</b>Where the extraction is thin.<p><span class=k>How to read it.</span> Each bar is a coded field, ranked by the share of the papers its miner read that have no usable value. Red: nothing recorded. Grey: the miner answered “not determinable”, “not stated”, “unclear” or “other”. Bars share one scale of papers. Secondary fields and free text are left out. Click a bar to see those papers in the grid.</p><p><span class=k>How it's computed.</span> ${esc(M.holes.methods)}</p>`};
 
+  const tabSeg = () => `<div class=dbar style="margin-bottom:0"><div class=seg id=tabSeg role=group aria-label="Extracted data view"><button type=button data-tab="story" aria-pressed="${S.tab === 'story'}">The story</button><button type=button data-tab="details" aria-pressed="${S.tab === 'details'}">All details</button></div></div>`;
   function frame() {
+    if (S.tab === 'story') {
+      main.innerHTML = `${header({kicker: `Mining · ${fmt((M.coverage.miners || []).length)} ${term('miner', 'miners')} · first reading, ${term('passA', 'pass A')}`, title: 'Extracted data', level: 1,
+        infoHtml: '<b>What it shows</b>What the miners recorded, told as chapters: what the grid holds, how full its columns are, and who read which papers.<p><span class=k>How it\'s computed.</span> Read from the project\'s extraction records; every figure is computed from the payload.</p>'})}
+      ${tabSeg()}<div id=scopeLine style="margin:0 0 10px"></div><div id=view aria-live=polite></div>
+      <p class="meta dfoot">About these paper counts ${info(H.SETS_NOTE, 'About the paper counts')}</p>`;
+      main.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; writeHash(); render(); });
+      return;
+    }
     main.innerHTML = `${header({kicker: `Mining · ${fmt((M.coverage.miners || []).length)} ${term('miner', 'miners')} · first reading, ${term('passA', 'pass A')}`, title: 'Extracted data', level: 1,
       infoHtml: '<b>What it shows</b>Everything the miners recorded about each paper, with the sentence it was based on one hover away.<p><span class=k>How it\'s computed.</span> Read from the project\'s extraction records; nothing is typed by hand.</p>'})}
-    <div class=dbar><div class=seg role=group aria-label="View">${['grid', 'coverage', 'holes'].map(v => `<button data-v="${v}" aria-pressed="${S.view === v}">${{grid: 'Grid', coverage: 'Who read what', holes: 'Holes'}[v]}</button>`).join('')}</div>
+    ${tabSeg()}<div class=dbar><div class=seg role=group aria-label="View">${['grid', 'coverage', 'holes'].map(v => `<button data-v="${v}" aria-pressed="${S.view === v}">${{grid: 'Grid', coverage: 'Who read what', holes: 'Holes'}[v]}</button>`).join('')}</div>
       <span class=grow></span><span id=ctl class=dbar style="margin:0"></span></div>
     <h2 class=h2 id=vt>${esc(TITLE[S.view])} ${info(INFO[S.view], 'About ' + TITLE[S.view])}</h2>
     <p class=lead id=lead style="max-width:62ch;margin:6px 0 12px"></p>
@@ -203,6 +218,7 @@ td button[data-unread]{height:26px;padding:0 10px;font-size:var(--t-xs)}
     <div class=dchips id=chips></div><div id=view></div>
     <p class="meta dfoot">About these paper counts ${info(H.SETS_NOTE, 'About the paper counts')}</p>`;
     main.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { S.view = b.dataset.v; writeHash(); render(); });
+    main.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab; writeHash(); render(); });
   }
   const view = () => $('#view');
   let cur = {rows: [], cols: [], page: []};
@@ -340,14 +356,103 @@ td button[data-unread]{height:26px;padding:0 10px;font-size:var(--t-xs)}
       ${wk.length ? `<h3 class=h3 style="margin-top:22px">Papers missing most coded fields</h3><ul>${wk.map(w => `<li><a href="#" data-open="${esc(w.id)}">${esc((byId.get(w.id) || {}).title || w.title)}</a> <span class=meta>${fmt(w.missing.length)} empty · ${fmt(w.undetermined.length)} undetermined</span></li>`).join('')}</ul>` : ''}`;
   }
 
+
+  /* ---------- the story: chapters over the coverage rows in scope (HUB_CH kit) ---------- */
+  /* Per-work rows (the coverage matrix and the holes' paper list) are recomputed over the papers in scope (HS-20); the
+     per-field counts of the holes payload have no per-work rows, so they keep the whole corpus and are labelled.
+     Agreement is not on this page. */
+  const CHK = window.HUB_CH;
+  let storyView = null;
+  function renderStory() {
+    const host = view(), N = CW.length, ALL = CWALL.length, num = CHK.num, xofy = CHK.xofy, chs = [];
+    const add = c => { c.n = chs.length + 1; chs.push(c); };
+    const desc = (rows, k = 'value') => rows.slice().sort((a, b) => b[k] - a[k] || String(a.label).localeCompare(String(b.label)));
+    const SHOW = 12, more = (n, noun) => n > 0 ? `<p class="ch-cap">${num(n)} more ${noun} not shown; the details tab has them all.</p>` : '';
+    const whole = scopeOn() ? `<p class="ch-cap">${slab('corpus')} These counts cover every included paper the miner read, not only the papers in scope.</p>` : '';
+    const goDetails = (view, text) => `<p class="ch-cap"><button type="button" class="chip" data-goto="${view}">${esc(text)}</button></p>`;
+    const miners = covRows.filter(m => m.A.size > 0 || m.B.size > 0);
+    if (N > 0 && miners.length) {
+      /* 1. papers read per miner, of the included papers in scope */
+      const rd = desc(miners.map(m => ({label: mname(m.n), value: m.A.size, of: N, tone: 'acc'}))), top = rd[0];
+      add({id: 'miners', kicker: 'The grid', title: 'How many papers each miner read',
+        lead: `${num(miners.length)} miner${miners.length === 1 ? '' : 's'} read papers; ${top.label} read the most: ${xofy(top.value, N, 'of the included papers')}.`,
+        count: `${num(miners.length)} miners`, info: info(INFO.coverage, 'About who read what'),
+        body: CHK.hbars(rd.slice(0, SHOW), {label: 'Included papers in scope read, by miner', max: N}) + more(rd.length - SHOW, 'miners') + goDetails('grid', 'Open the grid')});
+      /* 2. checked by a second reading */
+      const sumA = miners.reduce((a, m) => a + m.A.size, 0), sumB = miners.reduce((a, m) => a + m.B.size, 0);
+      const two = desc(miners.filter(m => m.A.size > 0).map(m => ({label: mname(m.n), value: m.B.size, of: m.A.size, tone: 'inc'})), 'of');
+      if (sumB > 0) add({id: 'twice', kicker: 'Second reading', title: 'How much was checked twice',
+        lead: `${xofy(sumB, sumA, 'of the first readings were checked by a second reading')}, summed over the miners.`,
+        count: `${num(sumB)} checked`, info: info('<b>Second reading</b>The check reading (pass B) repeats a miner on some papers its first reading (pass A) read. Each bar is the share of a miner’s first readings that were checked.', 'About the second reading'),
+        body: CHK.hbars(two.slice(0, SHOW), {label: 'First readings checked by a second reading, by miner'}) + more(two.length - SHOW, 'miners')});
+    }
+    /* 3 and 4. blanks and gaps per column, from the holes payload (whole corpus) */
+    const fields = (M.holes.fields || []).filter(f => f.read > 0).map(f => Object.assign({label: fname(f.field) + ' · ' + mname(f.miner)}, f));
+    if (fields.length) {
+      const full = fields.filter(f => f.missing === 0).length, byBlank = fields.slice().sort((a, b) => b.missing / b.read - a.missing / a.read || b.missing - a.missing || a.key.localeCompare(b.key)), w = byBlank[0];
+      add({id: 'columns', kicker: 'The columns', title: 'How full the columns are',
+        lead: `${xofy(full, fields.length, 'columns have a value for every paper their miner read')}; ${w.missing ? `the emptiest is ${w.label}, blank for ${xofy(w.missing, w.read, 'of the papers read')}` : 'no column has a blank'}.`,
+        count: `${num(fields.length)} columns`, info: info(INFO.holes, 'About the holes'),
+        body: CHK.hbars(byBlank.slice(0, SHOW).map(f => ({label: f.label, value: f.missing, of: f.read, tone: 'exc', href: '#hole=' + encodeURIComponent(f.key)})), {label: 'Papers with no value, by column'}) + more(byBlank.length - SHOW, 'columns') + whole});
+      const gapped = fields.filter(f => f.undetermined > 0);
+      if (gapped.length) {
+        const byGap = gapped.slice().sort((a, b) => b.undetermined / b.read - a.undetermined / a.read || b.undetermined - a.undetermined || a.key.localeCompare(b.key));
+        add({id: 'gaps', kicker: 'The gaps', title: 'Where the answer says nothing',
+          lead: `${num(gapped.length)} of ${num(fields.length)} columns hold answers such as “not determinable” or “unclear”; the most is ${byGap[0].label}: ${xofy(byGap[0].undetermined, byGap[0].read, 'of the papers read')}.`,
+          count: `${num(gapped.length)} columns`, info: info(INFO.holes, 'About the holes'),
+          body: CHK.hbars(byGap.slice(0, SHOW).map(f => ({label: f.label, value: f.undetermined, of: f.read, tone: 'dim', href: '#hole=' + encodeURIComponent(f.key)})), {label: 'Papers whose answer is undetermined, by column'}) + more(byGap.length - SHOW, 'columns') + whole});
+      }
+    }
+    if (N > 0 && miners.length) {
+      /* 5. what each miner has not read */
+      const un = desc(covRows.map(m => ({label: mname(m.n), value: N - m.A.size, of: N, tone: 'mut'}))), seen = new Set(); covRows.forEach(m => { m.A.forEach(i => seen.add(i)); m.B.forEach(i => seen.add(i)); });
+      const none = CW.filter(w => !seen.has(w.id)).length;
+      add({id: 'notread', kicker: 'Not read', title: 'Papers a miner has not read',
+        lead: `${xofy(none, N, 'papers have been read by no miner')}; ${un[0].value ? `${un[0].label} has not read ${xofy(un[0].value, N, 'papers')}` : 'every miner has read every paper in scope'}.`,
+        count: `${num(none)} read by none`, info: info('<b>Not read</b>A paper is not read by a miner when neither its first nor its check reading has it. The bars are counts of included papers in scope.', 'About unread papers'),
+        body: CHK.hbars(un.slice(0, SHOW), {label: 'Included papers in scope not read, by miner', max: N}) + more(un.length - SHOW, 'miners')});
+      /* 6. how many miners read each paper, and by layer */
+      const per = new Map(CW.map(w => [w.id, 0])); covRows.forEach(m => { for (const id of per.keys()) if (m.A.has(id) || m.B.has(id)) per.set(id, per.get(id) + 1); });
+      const hist = new Map(); per.forEach(k => hist.set(k, (hist.get(k) || 0) + 1));
+      const ks = [...hist.keys()].sort((a, b) => a - b), most = ks.reduce((b, k) => hist.get(k) > hist.get(b) ? k : b, ks[0]);
+      add({id: 'coverage', kicker: 'Coverage', title: 'How many miners read each paper',
+        lead: `Most papers were read by ${num(most)} of the ${num(covRows.length)} miners: ${xofy(hist.get(most), N, 'papers')}.`,
+        count: `${num(covRows.length)} miners`, info: info(INFO.coverage, 'About who read what'),
+        body: CHK.hbars(ks.map(k => ({label: `Read by ${num(k)} miner${k === 1 ? '' : 's'}`, value: hist.get(k), of: N, tone: k === 0 ? 'dim' : 'acc'})), {label: 'Papers in scope, by number of miners that read them', max: N}) + goDetails('coverage', 'Open the coverage map')});
+      const lay = new Map(); CW.forEach(w => { const l = w.layer || 'unlayered', e = lay.get(l) || {n: 0, read: 0}; e.n++; if (per.get(w.id) > 0) e.read++; lay.set(l, e); });
+      if ([...lay.keys()].some(l => l !== 'unlayered')) {
+        const rows = [...lay].sort((a, b) => (LORD.indexOf(a[0]) + 99 * (LORD.indexOf(a[0]) < 0)) - (LORD.indexOf(b[0]) + 99 * (LORD.indexOf(b[0]) < 0))).map(([l, e]) => ({label: H.layerLabel(l), value: e.read, of: e.n, tone: 'acc'}));
+        add({id: 'layers', kicker: 'By layer', title: 'Which layers the miners reach',
+          lead: `${xofy(CW.filter(w => per.get(w.id) > 0).length, N, 'papers were read by at least one miner')}, across ${num(rows.length)} layer${rows.length === 1 ? '' : 's'}.`,
+          count: `${num(rows.length)} layers`, body: CHK.hbars(rows, {label: 'Papers read by at least one miner, by layer'})});
+      }
+    }
+    /* 7. the biggest holes: papers missing the most coded fields (scoped, from the paper list) */
+    const hw = applyList(M.holes.works || [], x => x.published || pubOf(x.id)).inScope.filter(x => byId.get(x.id));
+    if (hw.length) {
+      const rows = hw.slice().sort((a, b) => (b.missing.length + b.undetermined.length) - (a.missing.length + a.undetermined.length) || a.id.localeCompare(b.id)).slice(0, 10)
+        .map(x => ({label: CHK.shortTitle(byId.get(x.id).title, 60), value: x.missing.length + x.undetermined.length, tone: 'exc', href: '#open=' + encodeURIComponent(x.id), note: `${num(x.missing.length)} empty · ${num(x.undetermined.length)} undetermined`, tip: `${byId.get(x.id).title}: ${num(x.missing.length)} empty, ${num(x.undetermined.length)} undetermined`}));
+      add({id: 'holes', kicker: 'The biggest holes', title: 'Papers with the most missing answers',
+        lead: `${num(hw.length)} paper${hw.length === 1 ? '' : 's'} in scope miss several coded fields; the worst is “${rows[0].label}” with ${num(rows[0].value)} field${rows[0].value === 1 ? '' : 's'} empty or undetermined.`,
+        count: `top ${num(rows.length)}`, info: info(INFO.holes, 'About the holes'),
+        body: CHK.hbars(rows, {label: 'Coded fields empty or undetermined, by paper'}) + `<p class="ch-cap">The payload lists the papers with the most gaps; the list is cut to the papers in scope.</p>`});
+    }
+    const empty = N === 0 && ALL > 0 ? `<p class="meta scope-empty-state">No paper falls in this scope. <button type="button" class="btn" data-scope-reset>Reset the scope</button></p>` : '';
+    host.innerHTML = `<p class="meta">${num(chs.length)} chapter${chs.length === 1 ? '' : 's'}. Counts follow the scope bar where papers are counted one by one; per-column counts are over the whole corpus and say so.</p>${empty}`
+      + (chs.length ? CHK.nav(chs.map(c => ({id: c.id, n: c.n, label: CHK.shortTitle(c.kicker, 18)}))) + chs.map(CHK.chapter).join('') : empty ? '' : '<p class="meta">No extraction is recorded yet, so there is nothing to tell.</p>');
+    storyView = CHK.mount(host, {tip: H.tip});
+  }
+
   /* ---------- controls and render ---------- */
   const loadingGrid = () => S.view === 'grid' && S.miner && (!G || G.miner !== S.miner);
   function paintLine() {
     const el = $('#scopeLine'); if (!el || !SC) return;
-    SC.renderLine(el, S.view === 'grid' ? (loadingGrid() || !GRES ? null : GRES) : CRES, {});
+    SC.renderLine(el, S.tab === 'story' ? CRES : S.view === 'grid' ? (loadingGrid() || !GRES ? null : GRES) : CRES, {});
   }
   function render() {
+    if (storyView) { storyView.destroy(); storyView = null; }
     frame();
+    if (S.tab === 'story') { paintLine(); renderStory(); return; }
     const grid = S.view === 'grid';
     if (grid && !S.miner) { $('#lead').textContent = 'No miner has recorded values yet.'; return; }
     paintLine();
@@ -371,6 +476,10 @@ td button[data-unread]{height:26px;padding:0 10px;font-size:var(--t-xs)}
   main.addEventListener('click', e => {
     const t = e.target;
     const pb = t.closest('#pickBtn'); if (pb) { const p = $('#picker'); p.toggleAttribute('open'); pb.setAttribute('aria-expanded', p.hasAttribute('open')); return; }
+    if (t.closest('[data-scope-reset]')) { SC.reset(); return; }
+    const gt = t.closest('[data-goto]'); if (gt) { S.tab = 'details'; S.view = gt.dataset.goto; writeHash(); render(); return; }
+    const ha = t.closest('a[href^="#hole="]'); if (ha) { e.preventDefault(); const key = decodeURIComponent(ha.getAttribute('href').slice(6)); S.tab = 'details'; S.view = 'grid'; pickMiner(key.split('.')[0], [{col: key, val: '__gap'}]); return; }
+    const oa = t.closest('a[href^="#open="]'); if (oa) { e.preventDefault(); H.openDrawer(decodeURIComponent(oa.getAttribute('href').slice(6))); return; }
     const op = t.closest('[data-open]'); if (op) { e.preventDefault(); H.openDrawer(op.dataset.open); return; }
     const rm = t.closest('[data-rm]'); if (rm) { S.filters.splice(+rm.dataset.rm, 1); S.page = 0; writeHash(); drawGrid(); return; }
     if (t.closest('[data-clear]')) { e.preventDefault(); S.filters = []; S.page = 0; writeHash(); drawGrid(); return; }
