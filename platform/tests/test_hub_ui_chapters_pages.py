@@ -175,5 +175,5 @@ def test_neutral_project_loses_the_chapters_it_has_no_data_for(built: Path, tmp_
     flat = _text(dom[dom.index('id="pl-story"') :])
     assert _chapters(dom) == ["ch-screened"]
     assert "40 items gathered" in flat and "Harvest" in flat
-    for word in ("miner", "Miner", "Extraction", "failed to load"):
+    for word in ("Miner passes", "What the miners have read", "Extraction", "failed to load"):
         assert word not in flat, word

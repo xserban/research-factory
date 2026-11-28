@@ -57,13 +57,13 @@ function shortTitle(t, max = 30){
   }
   return s;
 }
-function niceScale(max, target = 4){
+function niceScale(max, target = 5){
   if (!isNum(max) || max <= 0) return {max: 1, step: 1, ticks: [0, 1]};
   const raw = max / Math.max(1, target);
   const p = Math.pow(10, Math.floor(Math.log10(raw)));
   const m = raw / p;
   const step = (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
-  const top = Math.ceil(max / step - 1e-9) * step;
+  const top = Math.round(Math.ceil(max / step - 1e-9) * step * 1e9) / 1e9;
   const ticks = [];
   for (let i = 0; i * step <= top + step / 2; i++) ticks.push(Math.round(i * step * 1e9) / 1e9);
   return {max: top, step, ticks};
@@ -79,7 +79,7 @@ const fitWidth = w => Math.max(280, Math.min(960, Math.round(isNum(w) && w > 0 ?
 function hbars(rows, opts = {}){
   rows = (rows || []).filter(r => r);
   const maxIn = isNum(opts.max) ? opts.max : Math.max(0, ...rows.map(r => Math.max(isNum(r.of) ? r.of : 0, isNum(r.value) ? r.value : 0)));
-  const sc = niceScale(maxIn, opts.ticks || 4);
+  const sc = niceScale(maxIn, opts.ticks || 5);
   const grid = sc.ticks.map(v => `<i style="left:${clampPct(v, sc.max)}%"></i>`).join('');
   const axis = sc.ticks.map(v => `<span style="left:${clampPct(v, sc.max)}%">${esc(num(v))}</span>`).join('');
   const body = rows.map((r, i) => {

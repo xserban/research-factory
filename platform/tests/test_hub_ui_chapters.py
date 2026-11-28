@@ -56,7 +56,7 @@ def test_xofy_names_both_numbers_and_the_share() -> None:
 
 @pytest.mark.parametrize(
     ("mx", "top", "step"),
-    [(2307, 2500, 500), (7, 8, 2), (100, 100, 25), (0, 1, 1), (-3, 1, 1), (0.8, 1, 0.25)],
+    [(2307, 2500, 500), (7, 8, 2), (100, 100, 20), (0, 1, 1), (-3, 1, 1), (0.8, 0.8, 0.2)],
 )
 def test_nice_scale_covers_the_maximum_from_zero(mx: float, top: float, step: float) -> None:
     got = js(f"C.niceScale({mx})")
