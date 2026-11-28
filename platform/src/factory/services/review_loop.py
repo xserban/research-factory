@@ -18,14 +18,10 @@ Invariants:
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from pydantic import JsonValue
-
-from factory.canonical import canonical_json
 from factory.errors import FactoryValidationError, ValidationIssue
 from factory.events.envelope import Actor
 from factory.events.reader import read_typed
@@ -62,46 +58,12 @@ def _refuse(field: str, reason: str) -> FactoryValidationError:
 # ----------------------------------------------------------------------------- fingerprints
 
 
-def _frame_output(project: Project) -> JsonValue:
-    from factory.services.protocol import current_protocol
-    from factory.services.question import current_question
-    from factory.services.seeds import all_seeds
-
-    question = current_question(project)
-    protocol = current_protocol(project)
-    return {
-        "question": None if question is None else question.spec.model_dump(mode="json"),
-        "protocol": None if protocol is None else protocol.spec.model_dump(mode="json"),
-        "seeds": [s.model_dump(mode="json") for s in all_seeds(project)],
-    }
-
-
-def _write_output(project: Project) -> JsonValue:
-    from factory.services.drafts import list_drafts, live_sentences
-
-    return [
-        {
-            "draft_id": d.draft_id,
-            "title": d.title,
-            "sentences": [
-                {
-                    "section": r.section_id,
-                    "order": r.order,
-                    "text": r.text,
-                    "supports": list[JsonValue](r.supports),
-                }
-                for r in live_sentences(project, d.draft_id)
-            ],
-        }
-        for d in list_drafts(project)
-    ]
-
-
 def fingerprint(project: Project, stage_id: str) -> str:
-    """The sha256 of the loop step's output as the platform reads it now."""
-    stage = stage_id.split(":", 1)[0]
-    output = _frame_output(project) if stage == "frame" else _write_output(project)
-    return hashlib.sha256(canonical_json(output)).hexdigest()
+    """The sha256 of the loop step's output as the platform reads it now
+    (`review_output.output_fingerprint`)."""
+    from factory.services.review_output import output_fingerprint
+
+    return output_fingerprint(project, stage_id)
 
 
 # ------------------------------------------------------------------------------- the record
