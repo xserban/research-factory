@@ -261,6 +261,18 @@ def _wiki_section(ctx: HubContext, works: int) -> dict[str, Any]:
     }
 
 
+def _kind_labels(ctx: HubContext, kinds: list[str]) -> dict[str, str]:
+    """The project's own names for the scope kinds in `kinds` that are one of its facets
+    (`technique`, `field`); a kind it has no facet for keeps the page's generic name."""
+    from factory.services.hub_facets import facets_of
+
+    return {
+        f.key: f.label
+        for f in facets_of(ctx.project)
+        if f.key in ("technique", "field") and f.key in kinds
+    }
+
+
 def build(ctx: HubContext) -> dict[str, Any]:
     """The `write` payload: pages, scope coverage, bibliography, PRISMA SVG and the wiki pointer."""
     errors: dict[str, str] = {}
@@ -285,6 +297,7 @@ def build(ctx: HubContext) -> dict[str, Any]:
         infos = list_pages(ctx.project)
         out["pages"] = _pages_section(ctx, infos, slug_ids)
         out["scopes"], out["coverage"] = _scopes_section(payload, infos)
+        out["coverage"]["kind_labels"] = _kind_labels(ctx, out["coverage"]["kinds"])
     except Exception as exc:
         errors["pages"] = str(exc)
     sections: list[tuple[str, Callable[[], Any]]] = [

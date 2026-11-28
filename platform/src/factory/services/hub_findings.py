@@ -110,6 +110,18 @@ CARD_TITLES: dict[str, str] = {
     "data_release": "Data release",
 }
 
+CYCLE_VOCAB: dict[str, str] = {
+    "title": "The research cycle",
+    "sub": "How far systems automate each stage, and with which techniques.",
+    "what": "how far the systems in this review automate each stage of their research cycle",
+    "automated": (
+        "The system does this stage on its own. Stages where a person does the work, or that "
+        "the paper only mentions, are not counted."
+    ),
+}
+"""The stage section's own wording. It is in the payload only when the project has the stage
+miner (`DEFAULT_FIELDS["stage"]`), so a project without it never sees these words (HS-65)."""
+
 METHODS: dict[str, str] = {
     "cards": (
         "Each card is one rule: the papers whose coded value matches, out of the included papers "
@@ -199,6 +211,10 @@ class _Ctx:
 
     def layer(self, work: str) -> str:
         return self.layers.get(work) or UNLAYERED
+
+    def has(self, miner: str) -> bool:
+        """True when the miner is registered in this project (it may have read nothing yet)."""
+        return any(m.name == miner for m in self.data.miners)
 
     def order(self, ids: Iterable[str]) -> list[str]:
         return sorted(set(ids), key=lambda w: (-self.rank.get(w, 0), w))
@@ -427,6 +443,16 @@ def _techniques(ctx: _Ctx, stage: str) -> _Tech:
 
 
 def _cycle(ctx: _Ctx, st: _Stages, techs: Mapping[str, _Tech]) -> dict[str, Any]:
+    """The stage section; without the stage miner it is empty and carries none of its wording."""
+    if not ctx.has(ctx.fields["stage"][0]):
+        return {
+            "stages": [],
+            "of": 0,
+            "of_ids": [],
+            "core": 0,
+            "population": ctx.population([], 0),
+            "methods": "",
+        }
     out: list[dict[str, Any]] = []
     for stage, label in STAGES:
         t = techs[stage]
@@ -461,6 +487,12 @@ def _cycle(ctx: _Ctx, st: _Stages, techs: Mapping[str, _Tech]) -> dict[str, Any]
         "core": max((t.read for t in techs.values()), default=0),
         "population": ctx.population(miners, st.stage_works),
         "methods": METHODS["cycle"],
+        "vocab": {
+            **CYCLE_VOCAB,
+            "stage": "One step of the process the review maps: "
+            + ", ".join(label.lower() for _s, label in STAGES)
+            + ".",
+        },
     }
 
 
@@ -754,14 +786,21 @@ def findings_from(
                 "rest_ids": ctx.order(set(code) - set(ids)),
             }
         }
-    cards = [no_human, full, *stage_cards, loop, bench, compare, release]
+    # A card is shown only when every miner it reads is registered in the project; one whose miner
+    # is there but has no value yet stays, as unavailable.
+    cards = [
+        c
+        for c in (no_human, full, *stage_cards, loop, bench, compare, release)
+        if all(ctx.has(src["miner"]) for src in c["source"])
+    ]
+    cycle = _cycle(ctx, st, techs)
     return {
         "population": {"included": ctx.included},
         "cards": cards,
-        "cycle": _cycle(ctx, st, techs),
+        "cycle": cycle,
         "openness": _openness(ctx),
         "claims": _claims(ctx),
-        "methods": METHODS,
+        "methods": {k: v for k, v in METHODS.items() if k != "cycle" or cycle["stages"]},
     }
 
 

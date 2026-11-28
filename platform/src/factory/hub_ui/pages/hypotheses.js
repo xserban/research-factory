@@ -239,10 +239,13 @@ HUB.load(['shell', 'hypotheses']).then(d => {
   }
 
   /* ---------- The story: chapters from the payload (HUB_CH kit); a chapter without data is left out ---------- */
-  /* Missing from the payload (not added here): evidence for and against counted per hypothesis (only the share of
-     supportive technique rows of a queue entry or lead exists), the researcher's ratings, a written balance on a
-     hypothesis beyond its conclusion, the experiments linked to a hypothesis, and a date on leads, hypotheses and
-     reviews. */
+  /* Dates and actors: a lead carries `recorded` and `decided` ({at, by, kind}); a hypothesis `drafted`, `registered`,
+     `abandoned`, `concluded` and `review_dates`; a review `at`/`by`. An older payload has none of them and the
+     chapters that need them are left out. Missing from the payload (not added here): evidence for and against counted
+     per hypothesis (only the share of supportive technique rows of a queue entry or lead exists), the researcher's
+     ratings, a written balance on a hypothesis beyond its conclusion, and the experiments linked to a hypothesis. */
+  const dayOf = at => (at && at.at ? String(at.at) : String(at || '')).slice(0, 10);
+  const storyDraw = {};
   const SLAB = { draft: 'Drafted', reviewed: 'Reviewed', registered: 'Registered', evaluated: 'Evaluated', abandoned: 'Abandoned', superseded: 'Superseded' };
   const STONE = { draft: 'mut', reviewed: 'acc', registered: 'inc', evaluated: 'inc', abandoned: 'exc', superseded: 'dim' };
   const RTONE = { register: 'inc', revise: 'acc', reject: 'exc' };
@@ -285,12 +288,16 @@ HUB.load(['shell', 'hypotheses']).then(d => {
       const rows = ['promoted', 'parked', 'discarded'].filter(k => k in byS).map(k => ({ label: H.pretty(k), value: byS[k] || 0, of: decided, tone: k === 'promoted' ? 'inc' : k === 'discarded' ? 'exc' : 'mut' }));
       const dr = Object.entries(S.discard_reasons || {}).filter(([, v]) => v).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
       const nDisc = byS.discarded || 0;
-      const lines = noted.slice(0, 10).map(({ l, k }) => '<div class="hy-ev"><span class="who">You ' + esc(k === 'promoted' ? 'promoted' : k === 'parked' ? 'parked' : 'discarded') + (l.reason ? ' · ' + esc(H.pretty(l.reason)) : '') + '</span> ' + esc(clip(l.text, 120)) + (l.note ? '<span class="meta"><q>' + esc(l.note) + '</q></span>' : '') + '</div>')
+      const decStamps = ['promoted', 'parked', 'discarded'].flatMap(k => ((L.by_state || {})[k] || []).map(l => l.decided).filter(x => x && x.by));
+      const humanDec = decStamps.filter(x => x.kind === 'human').length;
+      const whoMeta = l => l.decided && l.decided.by ? ' · ' + esc(l.decided.by) + (l.decided.kind && l.decided.kind !== 'human' ? ' (' + esc(l.decided.kind) + ')' : '') + ', ' + esc(dayOf(l.decided)) : '';
+      const lines = noted.slice(0, 10).map(({ l, k }) => '<div class="hy-ev"><span class="who">' + (l.decided && l.decided.kind && l.decided.kind !== 'human' ? 'An agent ' : 'You ') + esc(k === 'promoted' ? 'promoted' : k === 'parked' ? 'parked' : 'discarded') + (l.reason ? ' · ' + esc(H.pretty(l.reason)) : '') + '</span> ' + esc(clip(l.text, 120)) + (l.decided ? '<span class="meta">' + whoMeta(l).slice(3) + '</span>' : '') + (l.note ? '<span class="meta"><q>' + esc(l.note) + '</q></span>' : '') + '</div>')
         .concat(hypNotes.slice(0, 10).map(h => '<div class="hy-ev"><span class="who">Your ' + (h.conclusion ? 'conclusion' : 'reason for abandoning') + ' · ' + esc(SLAB[h.state] || h.state) + '</span> ' + esc(clip(h.statement, 120)) + '<span class="meta"><q>' + esc(h.conclusion || H.pretty(h.abandon_reason)) + '</q></span></div>')).join('');
       add({ id: 'balance', kicker: 'Your word', title: 'What you decided and wrote',
         lead: decided ? xofy(byS.promoted || 0, decided, 'decided leads were promoted') + '. Agents only propose; every decision here is yours.' : 'No lead is decided yet; the notes below are yours.',
         count: xofy(decided, S.recorded || 0, 'leads decided'), info: inf(M.leads),
-        body: (rows.length && decided ? '<p class="ch-sub">Decisions on leads</p>' + CH.hbars(rows, { label: 'Decided leads by decision', max: decided }) : '') +
+        body: (decStamps.length ? '<p class="ch-cap">' + num(humanDec) + ' of ' + num(decStamps.length) + ' decisions are by a human; the actor is the one recorded with each decision.</p>' : '') +
+          (rows.length && decided ? '<p class="ch-sub">Decisions on leads</p>' + CH.hbars(rows, { label: 'Decided leads by decision', max: decided }) : '') +
           (dr.length ? '<p class="ch-sub">Why leads were discarded</p>' + CH.hbars(dr.map(([k, v]) => ({ label: H.pretty(k), value: v, of: nDisc, tone: 'exc' })), { label: 'Discard reasons', max: nDisc }) : '') +
           (lines ? '<p class="ch-sub">In your words</p><div class="ch-plot" data-reveal>' + lines + '</div>' + (noted.length > 10 || hypNotes.length > 10 ? '<p class="ch-cap">The first ten of each are shown; the Details tab lists the rest.</p>' : '') : '<p class="ch-cap">No note or conclusion is written yet.</p>') });
     }
@@ -340,6 +347,31 @@ HUB.load(['shell', 'hypotheses']).then(d => {
           '<p class="ch-cap">Outcomes are the latest evaluation of each hypothesis. The experiment behind one is not linked in this payload.</p>' });
     }
 
+    /* over time: hypotheses drafted, registered, concluded, abandoned; reviews; leads recorded and decided */
+    const hd = k => hyps.map(h => dayOf(h[k])).filter(Boolean);
+    const revDays = hyps.flatMap(h => (h.review_dates || []).map(dayOf)).filter(Boolean);
+    const leadAll = Object.values(L.by_state || {}).flatMap(a => a || []);
+    const ld = k => leadAll.map(l => dayOf(l[k])).filter(Boolean);
+    const hSeries = [['Drafted', 'mut', hd('drafted')], ['Registered', 'inc', hd('registered')], ['Concluded', 'acc', hd('concluded')], ['Abandoned', 'exc', hd('abandoned')], ['Reviews', 'dim', revDays]].filter(x => x[2].length);
+    const lSeries = [['Leads recorded', 'mut', ld('recorded')], ['Leads decided', 'inc', ld('decided')]].filter(x => x[2].length);
+    const allDays = [...new Set([...hSeries, ...lSeries].flatMap(x => x[2]))].sort();
+    if (allDays.length) {
+      const month = allDays.length > 31;
+      const keyOf = d => month ? d.slice(0, 7) : d;
+      const keys = [...new Set(allDays.map(keyOf))];
+      const mk = (ser, label) => w => CH.columns({ width: w, label, unit: '', cats: keys.map(x => ({ label: x.slice(month ? 2 : 5), long: x })), series: ser.map(x => ({ key: x[0], label: x[0], tone: x[1], values: keys.map(k => x[2].filter(d => keyOf(d) === k).length) })) });
+      const per = month ? 'month' : 'day';
+      const legend = ser => CH.legend(ser.map(x => ({ label: x[0], tone: x[1], n: x[2].length })));
+      const drafted = hd('drafted').length;
+      if (hSeries.length) storyDraw.time = mk(hSeries, 'Hypotheses and reviews per ' + per);
+      if (lSeries.length) storyDraw.timeleads = mk(lSeries, 'Leads recorded and decided per ' + per);
+      add({ id: 'time', kicker: 'Over time', title: 'When things happened',
+        lead: [drafted ? plural(drafted, 'hypothesis', 'hypotheses') + ' drafted' : '', hd('registered').length ? num(hd('registered').length) + ' registered' : '', hd('concluded').length ? num(hd('concluded').length) + ' concluded' : '', revDays.length ? plural(revDays.length, 'dated review', 'dated reviews') : '', ld('recorded').length ? plural(ld('recorded').length, 'lead', 'leads') + ' recorded' : '', ld('decided').length ? num(ld('decided').length) + ' decided' : ''].filter(Boolean).join(', ') + ', between ' + allDays[0] + ' and ' + allDays[allDays.length - 1] + '.',
+        count: plural(allDays.length, 'day with activity', 'days with activity'), info: inf('Each count is dated by the time of the event that recorded it: the draft, the registration, the conclusion, the abandonment, each review, each lead and its decision. A hypothesis or lead with no recorded time is left out of its column. A review counts here whether or not it is the latest one.'),
+        body: (hSeries.length ? '<p class="ch-sub">Hypotheses and reviews</p>' + CH.slot('time', 'Hypotheses and reviews over time') + legend(hSeries) : '') +
+          (lSeries.length ? '<p class="ch-sub">Leads</p>' + CH.slot('timeleads', 'Leads over time') + legend(lSeries) : '') });
+    }
+
     /* the engine: observations, leads, the queue */
     const stages = ST.filter(x => x.count != null);
     if ((Q.total_candidates || S.recorded) && stages.length) {
@@ -359,9 +391,9 @@ HUB.load(['shell', 'hypotheses']).then(d => {
     const CH = window.HUB_CH;
     const chs = storyChapters();
     if (!chs.length) { root.innerHTML = '<p class="meta">No observation, lead, hypothesis or review is recorded yet, so there is no story to tell. The tools <code>lead_candidates</code> and <code>lead_record</code> fill the queue and the leads; <code>hypothesis_draft</code>, <code>hypothesis_review</code> and <code>hypothesis_register</code> fill the hypotheses and their reviews. They run under the skill <code>' + esc(D.skill || 'rf-hypothesis-engine') + '</code>; the Details tab says how to start it.</p>'; return; }
-    root.innerHTML = '<p class="meta">' + CH.num(chs.length) + ' chapters, from how many hypotheses there are to how the engine produced them. Whole-pass figures: no scope applies here.</p>' +
+    root.innerHTML = '<p class="meta">' + CH.num(chs.length) + ' chapters, from how many hypotheses there are to how the engine produced them and when. Whole-pass figures: no scope applies here.</p>' +
       CH.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CH.chapter).join('');
-    storyView = CH.mount(root, { tip: H.tip, draw: {} });
+    storyView = CH.mount(root, { tip: H.tip, draw: storyDraw });
   }
 
   /* ---------- render ---------- */

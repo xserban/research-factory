@@ -20,8 +20,10 @@ from typing import Any
 import pytest
 
 from factory.services import hub_build as hb
+from factory.services import hub_findings as hf
 from factory.services.context import Project
 from tests.test_hub_build import mined_world, world  # noqa: F401  (fixtures)
+from tests.test_hub_findings import fixture_data
 from tests.test_hub_payloads_flow import listed_miners  # noqa: F401  (fixture)
 from tests.test_hub_ui_chapters_pages import _chapters, _dom, _payload, _rewrite, _text
 from tests.test_hub_ui_clicks import _drive
@@ -332,7 +334,11 @@ def test_data_page_clicks_raise_no_script_error(data: tuple[Path, list[str]]) ->
 def _craft_findings(ui: Path) -> list[str]:
     ids = _works(ui)
     f = _payload(ui, "findings")
-    cards = {c["rule"]: c for c in f["cards"]}
+    # the built world has none of the pilot's miners, so its payload has no cards and no stage
+    # wording (a card is left out when its miner is not registered): start from a pilot-shaped one
+    base = hf.findings_from(fixture_data())
+    cards = {c["rule"]: c for c in base["cards"]}
+    f["methods"] = {**f["methods"], "cycle": base["methods"]["cycle"]}
 
     def make(rule: str, **kw: Any) -> None:
         c = cards[rule]
@@ -376,7 +382,21 @@ def _craft_findings(ui: Path) -> list[str]:
         evidence=[{"work": ids[0], "quote": "quote 0"}, {"work": ids[5], "quote": "quote 5"}],
         extra={"code_released": {"n": 1}},
     )
-    f["cards"] = list(cards.values())
+    made = {"no_human", "least_automated_stage", "data_release"}
+    off = {
+        "available": False,
+        "say": None,
+        "numerator": 0,
+        "denominator": 0,
+        "share": None,
+        "ids": [],
+        "rest_ids": None,
+        "evidence": [],
+        "extra": {},
+        "distribution": [],
+        "params": {},
+    }
+    f["cards"] = [c if c["rule"] in made else {**c, **off} for c in cards.values()]
 
     def stage(key: str, label: str, auto: list[str], of: int) -> dict[str, Any]:
         return {
@@ -406,6 +426,7 @@ def _craft_findings(ui: Path) -> list[str]:
         "core": 0,
         "population": {},
         "methods": "m",
+        "vocab": base["cycle"]["vocab"],
     }
 
     def bar(segs: list[tuple[str, str, list[str]]]) -> dict[str, Any]:

@@ -102,8 +102,9 @@ HUB.load(['shell', 'contradictions']).then(d => {
   }
 
   /* ---------- The story: chapters from the payload (HUB_CH kit); a chapter without data is left out ---------- */
-  /* Missing from the payload (not added here): who decided a pair and when (the pair id carries the date it was
-     proposed and is read from it), the rationale of a decision, and how many times a claim was re-proposed. */
+  /* Dates: a pair carries `proposed` ({at, by, kind}) and `decided` (the latest human decision: at, by, kind, decision,
+     rationale). An older payload has neither; the date a pair was proposed is then read from its id. Not in the payload:
+     how many times a claim was re-proposed. */
   const CROCK = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
   const idDate = id => {
     const m = /^[a-z]{2,4}_([0-9A-HJKMNP-TV-Z]{26})$/.exec(String(id || ''));
@@ -112,6 +113,11 @@ HUB.load(['shell', 'contradictions']).then(d => {
     const d = new Date(t), y = d.getUTCFullYear();
     return y >= 2000 && y <= 2200 ? d.toISOString().slice(0, 10) : '';
   };
+  const dayOf = at => String(at || '').slice(0, 10);
+  const msOf = at => Date.parse(String(at || '').replace(' ', 'T'));
+  const proposedDay = p => (p.proposed && p.proposed.at) ? dayOf(p.proposed.at) : idDate(p.id);
+  const median = a => { const v = [...a].sort((x, y) => x - y), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
+  const daysText = d => d < 1 ? 'under a day' : (Math.round(d) === 1 ? '1 day' : Math.round(d) + ' days');
   const storyTab = () => '<div id="ct-story" class="ct-story"></div>';
   const storyDraw = {};
   const SN = { proposed: 'Proposed', accepted: 'Accepted', rejected: 'Rejected', stale: 'Stale' };
@@ -147,13 +153,24 @@ HUB.load(['shell', 'contradictions']).then(d => {
       body: CH.hbars(STATES.slice(1).map(([k]) => ({ label: SN[k], value: by[k], of: N, tone: k === 'accepted' ? 'inc' : k === 'rejected' ? 'exc' : k === 'proposed' ? 'acc' : 'dim' })), { label: 'Pairs by state', max: N }) +
         '<p class="ch-cap">An agent proposes a pair; only a human decision makes it accepted or rejected. A stale pair has a claim that is no longer live.</p>' });
 
-    /* how each was resolved: your decisions come first */
+    /* how each was resolved: human decisions come first */
+    const withDecision = pairs.filter(p => p.decided && p.decided.by);
+    const humanDec = withDecision.filter(p => p.decided.kind === 'human').length;
+    const whoRows = (() => {
+      const m = {};
+      withDecision.forEach(p => { const k = p.decided.by + ' (' + (p.decided.kind || 'unknown') + ')'; m[k] = (m[k] || 0) + 1; });
+      return Object.entries(m).sort((a, b) => (b[0].endsWith('(human)') - a[0].endsWith('(human)')) || b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+        .map(([k, v]) => ({ label: k, value: v, of: withDecision.length, tone: k.endsWith('(human)') ? 'inc' : 'mut' }));
+    })();
+    const reasons = withDecision.filter(p => p.decided.rationale);
     add({ id: 'resolution', kicker: 'Resolution', title: 'What you decided',
       lead: live ? xofy(decided, live, 'live pairs are decided') + ': ' + num(by.accepted) + ' accepted and ' + num(by.rejected) + ' rejected; ' + num(by.proposed) + ' wait for your decision.' : 'No live pair: every pair is stale.',
-      count: xofy(decided, live, 'decided'), info: inf('A pair is accepted or rejected only by the researcher; the platform and the agent never decide one. The payload does not say who decided or when.'),
+      count: xofy(decided, live, 'decided'), info: inf('A pair is accepted or rejected only by a human decision; the platform and the agent never decide one.' + (withDecision.length ? ' Who decided, and the reason given, are read from the recorded decision.' : ' This payload does not say who decided or when.')),
       link: { href: '#state=proposed', text: 'Pairs waiting for you' },
       body: (decided ? diverging([{ label: 'Your decisions', neg: by.rejected, pos: by.accepted, text: num(by.rejected) + ' rejected · ' + num(by.accepted) + ' accepted (of ' + num(decided) + ' decided)' }], Math.max(by.accepted, by.rejected, 1), 'Rejected against accepted pairs', 'exc', 'inc') : '') +
         (live ? CH.hbars([{ label: 'Decided', value: decided, of: live, tone: 'inc' }, { label: 'Waiting for you', value: by.proposed, of: live, tone: 'acc' }], { label: 'Live pairs: decided and waiting', max: live }) : '') +
+        (withDecision.length ? '<p class="ch-sub">Who decided</p><p class="ch-cap">' + num(humanDec) + ' of ' + num(withDecision.length) + ' decisions are by a human; an agent never decides a pair.</p>' + CH.hbars(whoRows, { label: 'Decisions by who made them', max: withDecision.length }) : '') +
+        (reasons.length ? '<p class="ch-sub">The reasons given</p><ul class="ct-list">' + reasons.slice(0, 8).map(p => '<li><span class="meta mono">' + esc(p.id) + '</span> ' + esc(p.decided.decision === 'reject' ? 'rejected' : 'accepted') + ' by ' + esc(p.decided.by) + ' on ' + esc(dayOf(p.decided.at)) + ': <q>' + esc(p.decided.rationale) + '</q></li>').join('') + '</ul>' + (reasons.length > 8 ? '<p class="ch-cap">' + num(reasons.length - 8) + ' more in the pairs view.</p>' : '') : '') +
         (by.proposed ? '<p class="ch-sub">Waiting for your decision</p><ul class="ct-list">' + pairs.filter(p => p.state === 'proposed').slice(0, 8).map(p => '<li><span class="meta mono">' + esc(p.id) + '</span> ' + esc(p.topic) + ': ' + esc(p.a.title || p.a.work_id) + ' against ' + esc(p.b.title || p.b.work_id) + '</li>').join('') + '</ul>' + (by.proposed > 8 ? '<p class="ch-cap">' + num(by.proposed - 8) + ' more in the pairs view.</p>' : '') : '') });
 
     /* kinds: topic and claim type */
@@ -194,19 +211,26 @@ HUB.load(['shell', 'contradictions']).then(d => {
           ? CH.hbars(cRows.filter(c => c.pairs.size > 1).slice(0, 8).map(c => ({ label: clip(c.quote, 70), value: c.pairs.size, of: N, tone: 'acc', note: c.work, tip: c.quote })), { label: 'Pairs per claim', max: N })
           : '<p class="ch-cap">Every claim sits in exactly one pair.</p>') });
 
-    /* over time, by the date the pair was proposed (read from its id), stacked by current state */
-    const dated = pairs.map(p => ({ p, d: idDate(p.id) })).filter(x => x.d);
+    /* over time: when each pair was proposed and, where recorded, when it was decided */
+    const dated = pairs.map(p => ({ p, d: proposedDay(p) })).filter(x => x.d);
     if (dated.length) {
-      const days = [...new Set(dated.map(x => x.d))].sort();
+      const decDays = pairs.filter(p => p.decided && p.decided.at).map(p => ({ p, d: dayOf(p.decided.at) }));
+      const days = [...new Set(dated.map(x => x.d).concat(decDays.map(x => x.d)))].sort();
       const month = days.length > 31;
       const keyOf = d => month ? d.slice(0, 7) : d;
       const keys = [...new Set(days.map(keyOf))];
-      const series = STATES.slice(1).map(([k]) => ({ key: k, label: SN[k], tone: k === 'accepted' ? 'inc' : k === 'rejected' ? 'exc' : k === 'proposed' ? 'acc' : 'dim', values: keys.map(x => dated.filter(y => y.p.state === k && keyOf(y.d) === x).length) })).filter(s => s.values.some(v => v));
-      storyDraw.time = w => CH.columns({ width: w, label: 'Pairs proposed per ' + (month ? 'month' : 'day') + ', by state', unit: 'pairs', cats: keys.map(x => ({ label: x.slice(month ? 2 : 5), long: x })), series });
-      add({ id: 'time', kicker: 'Over time', title: 'When pairs were proposed',
-        lead: plural(dated.length, 'pair was', 'pairs were') + ' proposed between ' + days[0] + ' and ' + days[days.length - 1] + (dated.length < N ? '; ' + num(N - dated.length) + ' have no date in their id' : '') + '.',
-        count: xofy(dated.length, N, 'dated'), info: inf('The date is the one in the pair id (when it was first proposed). Colours show the pair’s state today; the date of a decision is not recorded in the payload.'),
-        body: CH.slot('time', 'Pairs proposed over time, by state') + CH.legend(series.map(s => ({ label: s.label, tone: s.tone, n: s.values.reduce((a, b) => a + b, 0) }))), draw: storyDraw.time });
+      const count = (xs, k) => xs.filter(y => keyOf(y.d) === k).length;
+      const tn = k => k === 'accepted' ? 'inc' : k === 'rejected' ? 'exc' : k === 'proposed' ? 'acc' : 'dim';
+      const series = decDays.length
+        ? [{ key: 'proposed', label: 'Proposed', tone: 'acc', values: keys.map(k => count(dated, k)) }, { key: 'decided', label: 'Decided', tone: 'inc', values: keys.map(k => count(decDays, k)) }]
+        : STATES.slice(1).map(([k]) => ({ key: k, label: SN[k], tone: tn(k), values: keys.map(x => dated.filter(y => y.p.state === k && keyOf(y.d) === x).length) })).filter(s => s.values.some(v => v));
+      const lags = pairs.filter(p => p.proposed && p.proposed.at && p.decided && p.decided.at).map(p => (msOf(p.decided.at) - msOf(p.proposed.at)) / 86400000).filter(v => isFinite(v) && v >= 0);
+      storyDraw.time = w => CH.columns({ width: w, label: decDays.length ? 'Pairs proposed and decided per ' + (month ? 'month' : 'day') : 'Pairs proposed per ' + (month ? 'month' : 'day') + ', by state', unit: 'pairs', cats: keys.map(x => ({ label: x.slice(month ? 2 : 5), long: x })), series });
+      const first = dated.map(x => x.d).sort();
+      add({ id: 'time', kicker: 'Over time', title: decDays.length ? 'When pairs were proposed and decided' : 'When pairs were proposed',
+        lead: plural(dated.length, 'pair was', 'pairs were') + ' proposed between ' + first[0] + ' and ' + first[first.length - 1] + (dated.length < N ? '; ' + num(N - dated.length) + ' have no date' : '') + (decDays.length ? '; ' + plural(decDays.length, 'pair was', 'pairs were') + ' decided' + (lags.length ? ', median ' + daysText(median(lags)) + ' after being proposed' : '') : '') + '.',
+        count: xofy(dated.length, N, 'dated'), info: inf(decDays.length ? 'Proposal and decision times are the ones recorded with each event. The time to a decision is the gap between the two, for pairs with both; a pair decided more than once counts its latest human decision. Pairs with no date are left out.' : 'The date is the one in the pair id (when it was first proposed). Colours show the pair’s state today; this payload has no decision dates.'),
+        body: CH.slot('time', 'Pairs over time') + CH.legend(series.map(s => ({ label: s.label, tone: s.tone, n: s.values.reduce((a, b) => a + b, 0) }))), draw: storyDraw.time });
     }
     return chs;
   }
@@ -216,7 +240,7 @@ HUB.load(['shell', 'contradictions']).then(d => {
     const CH = window.HUB_CH;
     const chs = storyChapters();
     if (!chs.length) { root.innerHTML = '<p class="meta">No contradiction is recorded yet, so there is no story to tell. The tool <code>contradiction_propose</code> (the Contradictions mode of the chat skill) records pairs; you decide them on the command line.</p>'; return; }
-    root.innerHTML = '<p class="meta">' + CH.num(chs.length) + ' chapters, from how many pairs there are to when they were proposed. Whole-pass figures: no scope applies here.</p>' +
+    root.innerHTML = '<p class="meta">' + CH.num(chs.length) + ' chapters, from how many pairs there are to when they were proposed and decided. Whole-pass figures: no scope applies here.</p>' +
       CH.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CH.chapter).join('');
     const draw = {}; chs.forEach(c => { if (c.draw) draw[c.id] = c.draw; });
     storyView = CH.mount(root, { tip: H.tip, draw });
