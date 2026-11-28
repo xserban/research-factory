@@ -498,7 +498,7 @@ def test_lenses_story_says_what_is_missing_when_nothing_has_data(
     dom = _dom(f"file://{ui}/lenses.html", tmp_path)
     flat = _text(dom)
     assert not _chapters(dom)
-    assert "No lens has data to draw yet" in flat and "design-approach miners" in flat
+    assert "No lens has data to draw yet" in flat and "coded fields of the project" in flat
     assert "failed to load" not in flat
 
 

@@ -1,7 +1,9 @@
 /* Graph page: six views of how the papers cite each other. Every number comes from the `graph` payload
    (services/hub_graph.graph_payload); titles, layers and dates of corpus papers come from the shell.
    The landscape layout is presentation only: a Fruchterman-Reingold pass from a seeded generator with a
-   fixed iteration count, so the same data always gives the same picture. */
+   fixed iteration count, so the same data always gives the same picture.
+   Tabs: The story (default; chapters from the HUB_CH kit over the whole pass, no scope bar here), then the six views.
+   A hash with any page state (tab, school, or anything else) opens the old views, as before the story tab existed. */
 HUB.load(['shell', 'graph']).then(d => {
   const H = HUB.init(d.shell);
   const main = H.mount({ page: 'graph', crumb: 'Graph' });
@@ -16,6 +18,8 @@ HUB.load(['shell', 'graph']).then(d => {
 .gp{padding:24px}
 .gp .sec-head{margin:0}
 .gp .lead{max-width:62ch;font-size:24px;margin-top:12px}
+.g-path,.g-lone{margin:0;padding-left:20px;font-size:var(--t-s);line-height:1.6;max-width:70ch}
+.gp .ch-sub{margin:14px 0 6px;font:500 var(--t-s) var(--f-ui);color:var(--fg)}
 .gp .ctl{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:16px 0 8px}
 .empty{color:var(--mut);padding:14px 0;font-size:var(--t-s)}
 .gland{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:24px;align-items:start}
@@ -104,8 +108,113 @@ svg text{user-select:none;font-family:var(--f-ui)}
   const nLabel = n => n === 1 ? '1 work' : fmt(n) + ' works';
 
   /* ---------- tabs ---------- */
-  const TABS = [['landscape', 'Landscape'], ['foundations', 'Foundations'], ['schools', 'Schools'], ['path', 'Main path'], ['river', 'River'], ['health', 'Reference health']];
+  const TABS = [['story', 'The story'], ['landscape', 'Landscape'], ['foundations', 'Foundations'], ['schools', 'Schools'], ['path', 'Main path'], ['river', 'River'], ['health', 'Reference health']];
   const build = {};
+
+
+  /* ================= 0. The story: chapters over the payload; a chapter without data is left out ================= */
+  /* Missing from the payload (not added here): the dates of corpus works that have none (they are left out of the
+     by-year columns), the citation links between corpus and outside works as a list (only counts are given), and a
+     per-work out-degree beyond the shown landscape nodes (the in-review links are counted from the river arcs). */
+  let storyView = null, storyDraw = {};
+  build.story = () => ({
+    title: 'The story', lead: '', info: infoPanel('The citation network in chapters: how many links there are, which papers are most connected, the chains through time and what stands alone.', 'Read the chapters in order, or jump with the numbered buttons. Each figure has a hover note.', 'Every number is counted from the graph payload; nothing is typed. This is a whole-pass view: no scope applies.'),
+    body: '<div id="g-story"></div>', draw: mountStory,
+  });
+  function storyChapters() {
+    const CH = window.HUB_CH, num = CH.num, xofy = CH.xofy;
+    /* whole-number axis ticks for small counts (the kit's default would print 0.5 steps as repeated integers) */
+    const bars = (rows, o) => { const m = o.max != null ? o.max : Math.max(0, ...rows.map(r => Math.max(r.value || 0, r.of || 0))); return CH.hbars(rows, { ...o, ticks: Math.max(1, Math.min(5, Math.floor(m))) }); };
+    const chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
+    const LD = G.landscape || {}, arcs = Array.isArray(G.river) ? G.river : [];
+    const pairs = new Map(); arcs.forEach(a => { if (a && a.citing && a.cited) pairs.set(a.citing + '>' + a.cited, a); });
+    const links = [...pairs.values()];
+    const inN = new Map(), outN = new Map();
+    links.forEach(a => { inN.set(a.cited, (inN.get(a.cited) || 0) + 1); outN.set(a.citing, (outN.get(a.citing) || 0) + 1); });
+    const top = (m, n) => [...m.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, n);
+    const nameOf = id => CH.shortTitle(nm(id), 60);
+    const plural = (n, a, b) => num(n) + ' ' + (n === 1 ? a : b);
+    const totE = LD.total_edges, totN = LD.total_nodes;
+
+    /* 1. the network: how many links, and of which kind */
+    if (typeof totE === 'number' && totE > 0) {
+      const inside = Math.min(totE, links.length), outside = totE - inside;
+      const kindRows = [{ label: 'Between two papers of the review', value: inside, of: totE, tone: 'acc', tip: 'Citations from one paper of the review to another' },
+        { label: 'From a paper of the review to an outside work', value: outside, of: totE, tone: 'mut', tip: 'Citations that leave the review' }];
+      const RT = (G.reference_health || {}).totals || {};
+      const states = [['resolved', 'Resolved to a work', 'inc'], ['ambiguous', 'Ambiguous', 'acc'], ['unconfirmed', 'Unconfirmed', 'mut'], ['unresolved', 'Unresolved', 'exc']];
+      const stSum = states.reduce((a, [k]) => a + (RT[k] || 0), 0);
+      const stRows = stSum > 0 ? states.filter(([k]) => RT[k] > 0).map(([k, l, t]) => ({ label: l, value: RT[k], of: stSum, tone: t })) : [];
+      add({ id: 'links', kicker: 'The network', title: 'What cites what',
+        lead: `${num(totE)} citation links join ${typeof totN === 'number' ? num(totN) + ' works' : 'the works'}: ${xofy(inside, totE, 'run between two papers of the review')}.`,
+        count: plural(totE, 'link', 'links'), info: H.info(meth('landscape'), 'About the network'),
+        body: bars(kindRows, { label: 'Citation links by where they point', max: totE, unit: 'links' })
+          + (stRows.length ? '<p class="ch-sub">Reference entries by link state</p>' + bars(stRows, { label: 'Reference entries by link state', max: stSum }) : '')
+          + `<p class="ch-cap">Whole-pass figures: no scope applies to the graph.</p>` });
+    }
+
+    /* 2. the most connected works */
+    if (links.length) {
+      const cited = top(inN, 10), citing = top(outN, 5), fnd = (G.foundations || []).slice(0, 8);
+      const t0 = cited[0];
+      add({ id: 'connected', kicker: 'Most connected', title: 'The works others lean on',
+        lead: `The most cited paper of the review is “${nameOf(t0[0])}”, cited by ${plural(t0[1], 'other paper', 'other papers')} of the review.`,
+        count: `top ${num(cited.length)}`, info: H.info(meth('landscape'), 'About connectedness'),
+        body: bars(cited.map(([id, n]) => ({ label: nameOf(id), value: n, tone: 'acc', tip: nm(id) + ': cited by ' + n + ' papers of the review' })), { label: 'Papers of the review cited most by the review', unit: 'citing papers' })
+          + `<p class="ch-sub">Papers that cite the most of the review</p>`
+          + bars(citing.map(([id, n]) => ({ label: nameOf(id), value: n, tone: 'inc', tip: nm(id) + ': cites ' + n + ' papers of the review' })), { label: 'Papers citing most of the review', unit: 'cited papers' })
+          + (fnd.length ? `<p class="ch-sub">Outside works the review cites most</p>` + bars(fnd.map(f => ({ label: nameOf(f.id), value: f.count, of: corpusN, tone: 'mut', tip: nm(f.id) + ': cited by ' + f.count + ' papers of the review' })), { label: 'Outside works cited most', max: corpusN }) : '') });
+    }
+
+    /* 3. the main path through time */
+    const path = ((G.main_path || {}).path) || [];
+    if (path.length >= 2) {
+      const yr = id => { const w = BY.get(id); return w && w.year ? w.year : ''; };
+      const first = path[0], last = path[path.length - 1], dropped = ((G.main_path || {}).dropped || []).length;
+      add({ id: 'path', kicker: 'Chains', title: 'The main path through the literature',
+        lead: `The main path runs through ${plural(path.length, 'paper', 'papers')}, from “${nameOf(first)}”${yr(first) ? ' (' + yr(first) + ')' : ''} to “${nameOf(last)}”${yr(last) ? ' (' + yr(last) + ')' : ''}.`,
+        count: plural(path.length, 'paper', 'papers'), info: H.info(meth('main_path'), 'About the main path'),
+        body: `<div class="ch-plot" data-reveal><ol class="g-path">${path.map(id => `<li><span class="meta">${esc(yr(id) || 'undated')}</span> ${esc(nm(id))}</li>`).join('')}</ol></div>`
+          + (dropped ? `<p class="ch-cap">${plural(dropped, 'link', 'links')} inside a citation cycle pointing backwards in time ${dropped === 1 ? 'was' : 'were'} dropped before the path was found.</p>` : '') });
+    }
+
+    /* 4. citations over time */
+    const byYear = new Map(); let dated = 0; const lags = [];
+    links.forEach(a => { const y = String(a.citing_date || '').slice(0, 4); if (/^\d{4}$/.test(y)) { byYear.set(y, (byYear.get(y) || 0) + 1); dated++; } if (typeof a.lag_months === 'number') lags.push(a.lag_months); });
+    if (byYear.size) {
+      const ys = [...byYear.keys()].sort(), med = median(lags), neg = (G.river_stats || {}).negative_lag;
+      storyDraw.cyear = w => CH.columns({ cats: ys.map(y => ({ label: y })), series: [{ key: 'c', label: 'Citations', tone: 'acc', values: ys.map(y => byYear.get(y)) }], width: w, label: 'Citations between papers of the review, by year of the citing paper', unit: 'citations' });
+      add({ id: 'time', kicker: 'Over time', title: 'When the citing happened',
+        lead: `${xofy(dated, links.length, 'citations between papers of the review are dated')}, from ${ys[0]} to ${ys[ys.length - 1]}${med == null ? '' : `; the typical cited paper is ${num(Math.abs(med))} months ${med < 0 ? 'newer' : 'older'} than the paper citing it`}.`,
+        count: plural(ys.length, 'year', 'years'), info: H.info(meth('river'), 'About the lag'),
+        body: CH.slot('cyear', 'Citations by year of the citing paper')
+          + (neg ? `<p class="ch-cap">${plural(neg, 'citation', 'citations')} ${neg === 1 ? 'points' : 'point'} to a later-dated work (a preprint cited before its recorded date).</p>` : '') });
+    }
+
+    /* 5. what stands alone */
+    if (links.length && corpusN > 0) {
+      const lone = H.RF.works.filter(w => !inN.has(w.id) && !outN.has(w.id));
+      const RT = (G.reference_health || {}).totals || {};
+      const noRef = RT.works_without_extraction, cand = G.candidates || {}, cItems = (cand.items || []).slice(0, 6);
+      add({ id: 'unlinked', kicker: 'Standing alone', title: 'What is not linked yet',
+        lead: `${xofy(lone.length, corpusN, 'papers of the review have no citation link to another paper of the review')}.`,
+        count: plural(lone.length, 'paper', 'papers'), info: H.info(meth('reference_health'), 'About unlinked papers'),
+        body: (lone.length ? `<div class="ch-plot" data-reveal><p class="ch-sub">Papers with no link${lone.length > 12 ? ' (first 12)' : ''}</p><ul class="g-lone">${lone.slice(0, 12).map(w => `<li>${esc(w.title)}${w.year ? ` <span class="meta">${esc(w.year)}</span>` : ''}</li>`).join('')}</ul></div>` : '')
+          + (typeof noRef === 'number' && noRef > 0 ? `<p class="ch-cap">${xofy(noRef, corpusN, 'papers have no reference list extracted yet, so their links are missing, not absent')}.</p>` : '')
+          + (cItems.length ? `<p class="ch-sub">Cited items that are not works of the project</p>` + bars(cItems.map(c => ({ label: CH.shortTitle(c.title || c.key, 60), value: c.citing_count, tone: 'acc', tip: (c.title || c.key) + ': cited by ' + c.citing_count + ' papers' })), { label: 'Cited items not yet works', unit: 'citing papers' }) + (typeof cand.total === 'number' ? `<p class="ch-cap">${plural(cand.total, 'cited item', 'cited items')} in all.</p>` : '') : '') });
+    }
+    return chs;
+  }
+  function mountStory() {
+    const root = main.querySelector('#g-story');
+    if (!root) return;
+    const CH = window.HUB_CH;
+    storyDraw = {};
+    const chs = storyChapters();
+    if (!chs.length) { root.innerHTML = '<p class="meta">No citation links are recorded yet, so there is no story to tell. Reference lists are read by the <b>references_extract</b> tool (progress: <b>references_status</b>); links appear once they are extracted.</p>'; return; }
+    root.innerHTML = `<p class="meta">${CH.num(chs.length)} chapter${chs.length === 1 ? '' : 's'}. Whole-pass figures: the graph has no scope bar.</p>` + CH.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CH.chapter).join('');
+    storyView = CH.mount(root, { tip: H.tip, draw: storyDraw });
+  }
 
   /* ================= 1. Landscape ================= */
   const LS = { nodes: null, pos: null, edges: null, done: false, running: false, view: { k: 1, x: 0, y: 0 }, fitted: false, hover: -1, selected: null };
@@ -430,7 +539,9 @@ svg text{user-select:none;font-family:var(--f-ui)}
 
   /* ---------- render ---------- */
   function render() {
-    const sy = scrollY, p = H.hash.get(), id = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : 'landscape';
+    const sy = scrollY, p = H.hash.get();
+    if (storyView) { storyView.destroy(); storyView = null; }
+    const id = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : [...p.keys()].length ? 'landscape' : 'story';
     const L = build[id](p);
     cvs = null; ctx = null;
     main.innerHTML = `${H.header({ level: 1, title: 'Graph', sub: 'Who cites whom, in six views.', infoHtml: `<b>What it shows</b> The citation network of the ${fmt(corpusN)} papers of the review and the works around them.<p><span class=k>How to read it.</span> Choose a view. Each has its own ⓘ with the question it answers and how it is computed.</p>` })}

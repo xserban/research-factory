@@ -1,7 +1,9 @@
 /* Hypotheses page. Payload: shell, hypotheses (services/hub_hypotheses.py). Every number comes from the payload.
    Sections: stage strip, how to run it, grounding, queue, leads by state, hypotheses, statistics.
    Acts (live hub only): /ui/act/lead-decide, /ui/act/hypothesis-register, /ui/act/hypothesis-abandon.
-   Everything an agent proposed is labelled a proposal and is never evidence (R-87). Hash: state. */
+   Everything an agent proposed is labelled a proposal and is never evidence (R-87). Tabs: The story (default, chapters
+   from the payload with the HUB_CH kit) and Details (the sections above). Hash: tab, state, rq; a hash with state or rq
+   and no tab opens Details, as before the story tab existed. */
 HUB.load(['shell', 'hypotheses']).then(d => {
   const H = HUB.init(d.shell);
   const D = d.hypotheses || {};
@@ -54,7 +56,21 @@ HUB.load(['shell', 'hypotheses']).then(d => {
 .hy-kv{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin:8px 0 0}
 .hy-kv div{background:var(--raised);border-radius:var(--r-s);padding:8px 10px}
 .hy-kv b{display:block;font:500 var(--t-m) var(--f-mono);color:var(--fg)}
-.hy-kv span{font:400 var(--t-xs) var(--f-ui);color:var(--mut)}`;
+.hy-kv span{font:400 var(--t-xs) var(--f-ui);color:var(--mut)}
+.hy-tabs{margin:18px 0}
+.hy-story .ch-sub{margin:14px 0 6px;font:500 var(--t-s) var(--f-ui);color:var(--fg)}
+.hy-story .hy-ev{margin:0 0 10px}
+.hy-story .hy-ev .who{font:500 var(--t-xs) var(--f-ui);color:var(--acc)}
+.hy-dv-row{display:grid;grid-template-columns:minmax(7rem,16rem) minmax(0,1fr) minmax(7rem,auto);column-gap:12px;align-items:center;margin:0 0 9px}
+.hy-dv-lab{font:400 var(--t-s)/1.3 var(--f-ui);color:var(--fg);overflow-wrap:anywhere}
+.hy-dv-track{position:relative;height:16px}
+.hy-dv-track::before{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;border-left:1px solid var(--line)}
+.hy-dv-track .l,.hy-dv-track .r{position:absolute;top:0;bottom:0;border-radius:3px;background:var(--c)}
+.hy-dv-track .l{right:50%;transform-origin:100% 50%}
+.hy-dv-track .r{left:50%}
+.hy-dv-val{font:400 var(--t-xs)/1.3 var(--f-mono);color:var(--mut)}
+.hy-dv-axis{display:flex;justify-content:space-between;font:400 var(--t-xs) var(--f-ui);color:var(--dim);margin:0 0 8px}
+@media (max-width:700px){.hy-dv-row{grid-template-columns:1fr}}`;
     document.head.appendChild(st);
   }
 
@@ -70,9 +86,15 @@ HUB.load(['shell', 'hypotheses']).then(d => {
   const served = !!HUB.served;
   const disabledNote = 'Available in the live hub';
 
-  const st = { state: 'open', rq: '' };
+  const st = { state: 'open', rq: '', tab: 'story' };
   const STATES = ['open', 'promoted', 'parked', 'discarded'];
-  const readHash = () => { const h = H.hash.get(), s = h.get('state'), q = h.get('rq'); st.state = STATES.includes(s) ? s : 'open'; st.rq = RQ.some(g => g.id === q) ? q : ''; };
+  const TABS = [['story', 'The story'], ['details', 'Details']];
+  let storyView = null;
+  const readHash = () => {
+    const h = H.hash.get(), s = h.get('state'), q = h.get('rq'), t = h.get('tab');
+    st.state = STATES.includes(s) ? s : 'open'; st.rq = RQ.some(g => g.id === q) ? q : '';
+    st.tab = TABS.some(x => x[0] === t) ? t : (s || q) ? 'details' : 'story';
+  };
   const inRq = x => !st.rq || (x.serves_rq || 'default') === st.rq;
   const rqTag = x => `<span class="hy-tag" title="The research question it serves">${x.serves_rq ? esc(x.serves_rq) : 'RQ4, RQ5 (default)'}</span>`;
   function rqChips() {
@@ -216,15 +238,145 @@ HUB.load(['shell', 'hypotheses']).then(d => {
       '<p class="meta">A promotion share describes how the engine is used, not how good its leads are.</p>');
   }
 
+  /* ---------- The story: chapters from the payload (HUB_CH kit); a chapter without data is left out ---------- */
+  /* Missing from the payload (not added here): evidence for and against counted per hypothesis (only the share of
+     supportive technique rows of a queue entry or lead exists), the researcher's ratings, a written balance on a
+     hypothesis beyond its conclusion, the experiments linked to a hypothesis, and a date on leads, hypotheses and
+     reviews. */
+  const SLAB = { draft: 'Drafted', reviewed: 'Reviewed', registered: 'Registered', evaluated: 'Evaluated', abandoned: 'Abandoned', superseded: 'Superseded' };
+  const STONE = { draft: 'mut', reviewed: 'acc', registered: 'inc', evaluated: 'inc', abandoned: 'exc', superseded: 'dim' };
+  const RTONE = { register: 'inc', revise: 'acc', reject: 'exc' };
+  const OTONE = { supported: 'inc', refuted: 'exc' };
+  const clip = (t, n) => { t = String(t || ''); return t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '') + '…' : t; };
+  function diverging(rows, label) {
+    const CH = window.HUB_CH;
+    return '<figure class="ch-plot" data-reveal role="group" aria-label="' + esc(label) + '"><div class="hy-dv-axis" aria-hidden="true"><span>← not supportive</span><span>0</span><span>supportive →</span></div>' + rows.map(r => {
+      const aria = r.label + ': ' + r.text;
+      const bar = (cls, v, tn) => v > 0 ? '<span class="' + cls + ' ch-mark ch-grow" style="width:' + (CH.clampPct(v, 100) / 2) + '%;--c:' + CH.tone(tn) + '" tabindex="0" role="img" aria-label="' + esc(aria) + '" data-tip="' + esc(aria) + '"></span>' : '';
+      return '<div class="hy-dv-row"><div class="hy-dv-lab">' + esc(r.label) + '</div><div class="hy-dv-track">' + bar('l', r.neg, 'exc') + bar('r', r.pos, 'inc') + '</div><div class="hy-dv-val">' + esc(r.text) + '</div></div>';
+    }).join('') + '</figure>';
+  }
+  function storyChapters() {
+    const CH = window.HUB_CH, num = CH.num, xofy = CH.xofy;
+    const chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
+    const plural = (n, a, b) => num(n) + ' ' + (n === 1 ? a : b);
+    const inf = t => t ? H.info(t, 'About this chapter') : '';
+    const T = HY.totals || {}, total = HY.total || 0;
+    const hyps = HY.items || [];
+    const leadText = {};
+    Object.values(L.by_state || {}).forEach(a => (a || []).forEach(l => { leadText[l.lead_id] = l.text; }));
+
+    /* how many hypotheses, by state */
+    if (total) {
+      const order = Object.keys(SLAB).filter(k => k in T);
+      const nz = order.filter(k => T[k]);
+      add({ id: 'status', kicker: 'How many', title: 'Hypotheses by state',
+        lead: plural(total, 'hypothesis is', 'hypotheses are') + ' recorded: ' + nz.map(k => num(T[k]) + ' ' + SLAB[k].toLowerCase()).join(', ') + '. Whole-pass figures: no scope applies here.',
+        count: xofy(T.registered || 0, total, 'registered'), info: inf(M.hypotheses),
+        body: CH.hbars(order.map(k => ({ label: SLAB[k], value: T[k] || 0, of: total, tone: STONE[k] || 'mut' })), { label: 'Hypotheses by state', max: total }) +
+          '<p class="ch-cap">A hypothesis is in one state at a time. Each is a proposal until you register it; none is a finding.</p>' });
+    }
+
+    /* the researcher's decisions and written balance */
+    const decided = S.decided || 0, byS = S.by_state || {};
+    const noted = ['promoted', 'parked', 'discarded'].flatMap(k => ((L.by_state || {})[k] || []).filter(l => l.note || l.reason).map(l => ({ l, k })));
+    const hypNotes = hyps.filter(h => h.conclusion || h.abandon_reason);
+    if (decided || noted.length || hypNotes.length) {
+      const rows = ['promoted', 'parked', 'discarded'].filter(k => k in byS).map(k => ({ label: H.pretty(k), value: byS[k] || 0, of: decided, tone: k === 'promoted' ? 'inc' : k === 'discarded' ? 'exc' : 'mut' }));
+      const dr = Object.entries(S.discard_reasons || {}).filter(([, v]) => v).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+      const nDisc = byS.discarded || 0;
+      const lines = noted.slice(0, 10).map(({ l, k }) => '<div class="hy-ev"><span class="who">You ' + esc(k === 'promoted' ? 'promoted' : k === 'parked' ? 'parked' : 'discarded') + (l.reason ? ' · ' + esc(H.pretty(l.reason)) : '') + '</span> ' + esc(clip(l.text, 120)) + (l.note ? '<span class="meta"><q>' + esc(l.note) + '</q></span>' : '') + '</div>')
+        .concat(hypNotes.slice(0, 10).map(h => '<div class="hy-ev"><span class="who">Your ' + (h.conclusion ? 'conclusion' : 'reason for abandoning') + ' · ' + esc(SLAB[h.state] || h.state) + '</span> ' + esc(clip(h.statement, 120)) + '<span class="meta"><q>' + esc(h.conclusion || H.pretty(h.abandon_reason)) + '</q></span></div>')).join('');
+      add({ id: 'balance', kicker: 'Your word', title: 'What you decided and wrote',
+        lead: decided ? xofy(byS.promoted || 0, decided, 'decided leads were promoted') + '. Agents only propose; every decision here is yours.' : 'No lead is decided yet; the notes below are yours.',
+        count: xofy(decided, S.recorded || 0, 'leads decided'), info: inf(M.leads),
+        body: (rows.length && decided ? '<p class="ch-sub">Decisions on leads</p>' + CH.hbars(rows, { label: 'Decided leads by decision', max: decided }) : '') +
+          (dr.length ? '<p class="ch-sub">Why leads were discarded</p>' + CH.hbars(dr.map(([k, v]) => ({ label: H.pretty(k), value: v, of: nDisc, tone: 'exc' })), { label: 'Discard reasons', max: nDisc }) : '') +
+          (lines ? '<p class="ch-sub">In your words</p><div class="ch-plot" data-reveal>' + lines + '</div>' + (noted.length > 10 || hypNotes.length > 10 ? '<p class="ch-cap">The first ten of each are shown; the Details tab lists the rest.</p>' : '') : '<p class="ch-cap">No note or conclusion is written yet.</p>') });
+    }
+
+    /* evidence for and against, per queue entry or open lead */
+    const seen = new Set(), ents = [];
+    [...(Q.items || []), ...(Q.leads_open || [])].forEach(e => { if (e && !seen.has(e.entry_id)) { seen.add(e.entry_id); ents.push(e); } });
+    const withShare = ents.filter(e => e.measures && typeof e.measures.supportive_share === 'number');
+    if (withShare.length) {
+      const rows = withShare.slice(0, 12).map(e => {
+        const sh = e.measures.supportive_share, sup = e.measures.support;
+        const pos = Math.round(100 * sh), neg = 100 - pos;
+        const title = e.kind === 'candidate' ? e.observation : (leadText[e.entry_id] || 'Open lead ' + e.entry_id);
+        return { label: clip(title, 70), neg, pos, text: pos + '% supportive · ' + plural(sup, 'work', 'works') };
+      });
+      const nulls = ents.length - withShare.length;
+      add({ id: 'evidence', kicker: 'For and against', title: 'Evidence behind the candidates',
+        lead: plural(withShare.length, 'candidate or open lead has', 'candidates and open leads have') + ' a supportive share: the share of its cited technique rows with supportive evidence, drawn each way from zero.',
+        count: xofy(withShare.length, ents.length, 'entries drawn'), info: inf('Shares, not counts: the payload gives the share of cited technique rows that are supportive and the number of works behind an entry. A tally of evidence for and against per hypothesis is not in the payload. Not supportive covers every other evidence level, not only a contradiction.'),
+        body: diverging(rows, 'Supportive and not supportive share per entry') +
+          (nulls ? '<p class="ch-cap">' + xofy(nulls, ents.length, 'entries have no supportive share and are not drawn') + '.</p>' : '') +
+          (withShare.length > 12 ? '<p class="ch-cap">The first 12 in queue order; the Details tab lists the rest.</p>' : '') });
+    }
+
+    /* independent reviews and their verdicts */
+    const reviewed = hyps.filter(h => h.last_review);
+    const nRev = S.reviews || 0;
+    if (nRev || reviewed.length) {
+      const rec = Object.entries(S.reviews_by_recommendation || {}).filter(([, v]) => v).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+      const unrev = hyps.filter(h => !h.last_review && !['abandoned', 'superseded'].includes(h.state)).length;
+      add({ id: 'reviews', kicker: 'Reviews', title: 'Independent reviews and their verdicts',
+        lead: plural(nRev, 'independent review is', 'independent reviews are') + ' recorded' + (rec.length ? ': ' + rec.map(([k, v]) => num(v) + ' ' + k).join(', ') : '') + '. A review recommends; you decide.',
+        count: plural(reviewed.length, 'hypothesis reviewed', 'hypotheses reviewed') , info: inf(M.hypotheses),
+        body: (rec.length ? CH.hbars(rec.map(([k, v]) => ({ label: H.pretty(k), value: v, of: nRev, tone: RTONE[k] || 'mut' })), { label: 'Reviews by recommendation', max: nRev }) : '') +
+          (reviewed.length ? '<p class="ch-sub">Latest counted review per hypothesis</p><div class="ch-plot" data-reveal>' + reviewed.map(h => '<div class="hy-ev"><span class="who">' + esc(h.last_review.recommend) + '</span> ' + esc(clip(h.statement, 120)) + '<span class="meta">' + esc(SLAB[h.state] || h.state) + (h.last_review.failed && h.last_review.failed.length ? ' · failed ' + esc(h.last_review.failed.join(', ')) : ' · no item failed') + (h.last_review.critic_model ? ' · model ' + esc(h.last_review.critic_model) : '') + '</span></div>').join('') + '</div>' : '') +
+          (unrev ? '<p class="ch-cap">' + xofy(unrev, hyps.length, 'of the hypotheses shown have no counted review') + '.</p>' : '') });
+    }
+
+    /* what testing found */
+    const oc = Object.entries(S.outcomes || {}).filter(([, v]) => v).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+    if (oc.length) {
+      const nOut = oc.reduce((a, [, v]) => a + v, 0);
+      add({ id: 'outcomes', kicker: 'Tested', title: 'What testing found',
+        lead: plural(nOut, 'hypothesis has', 'hypotheses have') + ' a recorded test outcome: ' + oc.map(([k, v]) => num(v) + ' ' + H.pretty(k).toLowerCase()).join(', ') + '.',
+        count: xofy(nOut, total, 'tested'), info: inf(M.stats),
+        body: CH.hbars(oc.map(([k, v]) => ({ label: H.pretty(k), value: v, of: nOut, tone: OTONE[k] || 'mut' })), { label: 'Outcomes of the latest evaluation', max: nOut }) +
+          '<p class="ch-cap">Outcomes are the latest evaluation of each hypothesis. The experiment behind one is not linked in this payload.</p>' });
+    }
+
+    /* the engine: observations, leads, the queue */
+    const stages = ST.filter(x => x.count != null);
+    if ((Q.total_candidates || S.recorded) && stages.length) {
+      const sByState = ['open', 'promoted', 'parked', 'discarded'].filter(k => k in byS);
+      add({ id: 'engine', kicker: 'Leads and queue', title: 'From observations to hypotheses',
+        lead: plural(Q.total_candidates || 0, 'observation is', 'observations are') + ' queued, ' + num(Q.shown || 0) + ' shown; ' + plural(S.recorded || 0, 'lead is', 'leads are') + ' recorded and ' + plural(S.hypotheses_drafted || 0, 'hypothesis', 'hypotheses') + ' drafted.',
+        count: xofy(Q.shown || 0, Q.total_candidates || 0, 'shown'), info: inf(M.stages),
+        body: '<p class="ch-sub">Stage by stage</p>' + CH.hbars(stages.map(x => ({ label: x.label + ' (' + x.unit + ')', value: x.count, tone: 'acc' })), { label: 'Counts per stage of the engine' }) +
+          (sByState.length && S.recorded ? '<p class="ch-sub">Leads by state</p>' + CH.hbars(sByState.map(k => ({ label: H.pretty(k), value: byS[k] || 0, of: S.recorded, tone: k === 'promoted' ? 'inc' : k === 'discarded' ? 'exc' : k === 'open' ? 'acc' : 'mut' })), { label: 'Leads by state', max: S.recorded }) : '') +
+          '<p class="ch-cap">' + esc(Q.order_rule || '') + ' Observations and leads written by an agent are proposals.</p>' });
+    }
+    return chs;
+  }
+  function mountStory() {
+    const root = main.querySelector('#hy-story');
+    if (!root) return;
+    const CH = window.HUB_CH;
+    const chs = storyChapters();
+    if (!chs.length) { root.innerHTML = '<p class="meta">No observation, lead, hypothesis or review is recorded yet, so there is no story to tell. The tools <code>lead_candidates</code> and <code>lead_record</code> fill the queue and the leads; <code>hypothesis_draft</code>, <code>hypothesis_review</code> and <code>hypothesis_register</code> fill the hypotheses and their reviews. They run under the skill <code>' + esc(D.skill || 'rf-hypothesis-engine') + '</code>; the Details tab says how to start it.</p>'; return; }
+    root.innerHTML = '<p class="meta">' + CH.num(chs.length) + ' chapters, from how many hypotheses there are to how the engine produced them. Whole-pass figures: no scope applies here.</p>' +
+      CH.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CH.chapter).join('');
+    storyView = CH.mount(root, { tip: H.tip, draw: {} });
+  }
+
   /* ---------- render ---------- */
   function render() {
+    if (storyView) { storyView.destroy(); storyView = null; }
     const lead = D.empty ? 'The engine has not run on this project yet.' : `${fmt(G.total)} observations to look at, ${fmt(S.recorded || 0)} leads recorded, ${fmt(HY.total)} hypotheses drafted.`;
     const sub = 'Proposals from the corpus, for you to decide.';
+    const tabs = '<div class="hy-tabs"><div class="seg" role="group" aria-label="Hypotheses views">' + TABS.map(t => `<button type="button" aria-pressed="${st.tab === t[0]}" data-tab="${t[0]}">${t[1]}</button>`).join('') + '</div></div>';
+    const details = strip() + (D.empty ? howTo() : '') + grounding() + queue() + rqChips() + leads() + hypotheses() + stats() + (D.empty ? '' : howTo());
     main.innerHTML = H.header({ title: 'Hypotheses', sub, level: 1, infoHtml: panel('The hypothesis engine: leads, their order, and the hypotheses drafted from them.', M.page) }) +
       `<p class="lead">${esc(lead)}</p>` +
       `<p class="hy-notice">${esc(D.notice || '')} Leads and hypotheses written by an agent are proposals; exploratory outputs are never counted as evidence.</p>` +
-      strip() + (D.empty ? howTo() : '') + grounding() + queue() + rqChips() + leads() + hypotheses() + stats() + (D.empty ? '' : howTo());
-    wire();
+      tabs + (st.tab === 'story' ? '<div id="hy-story" class="hy-story"></div>' : details);
+    main.querySelectorAll('[data-tab]').forEach(b => { b.onclick = () => { st.tab = b.dataset.tab; if (st.tab === 'story') { st.state = 'open'; st.rq = ''; } H.hash.set(st.tab === 'story' ? { tab: '', state: '', rq: '' } : { tab: 'details' }); render(); }; });
+    if (st.tab === 'story') mountStory(); else wire();
   }
   function wire() {
     const on = (sel, fn) => main.querySelectorAll(sel).forEach(el => { el.onclick = e => { e.preventDefault(); fn(el); }; });

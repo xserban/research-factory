@@ -499,8 +499,82 @@ def _craft_method(ui: Path) -> dict[str, Any]:
     return m
 
 
+def _craft_review(ui: Path) -> None:
+    """The payloads the review story reads, rewritten with known numbers."""
+    so: dict[str, Any] = _payload(ui, "sources")
+    so["search"]["identification"] = {
+        "databases": {"arxiv": 700, "pubmed": 300},
+        "other": {"citation-chase": 100, "hand-search": 0},
+        "duplicates_removed": 50,
+    }
+    so["acquisition"]["not_retrieved"] = 12
+    _rewrite(ui, "sources", so)
+    pl: dict[str, Any] = _payload(ui, "pipeline")
+    pl["stations"] = [
+        {"key": "search", "label": "Search", "n": 1100, "of": None, "sub": "records found"},
+        {"key": "screen", "label": "Screen", "n": 900, "of": 1100, "sub": "records screened"},
+        {"key": "fulltext", "label": "Full text", "n": 80, "of": 100, "sub": "full texts assessed"},
+        {"key": "convert", "label": "Convert", "n": 70, "of": 100, "sub": "texts converted"},
+        {"key": "synthesize", "label": "Synthesise", "n": 3, "of": None, "sub": "pages recorded"},
+        {"key": "report", "label": "Write up", "n": 0, "of": None, "sub": "drafts released"},
+    ]
+    _rewrite(ui, "pipeline", pl)
+    pr: dict[str, Any] = _payload(ui, "protocol")
+    pr["criteria_excluded"] = {
+        "EX01": {"title-abstract": 30, "full-text": 10},
+        "EX02": {"title-abstract": 20},
+    }
+    spec = pr["protocol"]["spec"]
+    spec["criteria"] = [{"id": i, "rule": f"Rule {i}"} for i in ("IN01", "EX01", "EX02")]
+    spec["screening"] = {"audit_fraction": 0.02, "audit_minimum": 10}
+    spec["miners"] = [
+        {"name": "m-one", "audit_fraction": 0.02},
+        {"name": "m-two", "audit_fraction": 0.05},
+    ]
+    _rewrite(ui, "protocol", pr)
+    sc: dict[str, Any] = _payload(ui, "screening")
+    sc["panel"]["calibration"] = {
+        "drawn": 6,
+        "labelled": 5,
+        "passed": {"A": True, "B": False},
+        "required": True,
+    }
+    sc["two_screeners"] = [
+        {"stage": "title-abstract", "phase": "screening", "n": 100, "agree": 90, "kappa": 0.8},
+        {"stage": "full-text", "phase": "screening", "n": 50, "agree": 40, "kappa": None},
+        {"stage": "full-text", "phase": "calibration", "n": 3, "agree": 3, "kappa": None},
+    ]
+    _rewrite(ui, "screening", sc)
+    mi: dict[str, Any] = _payload(ui, "mining")
+    mi["miners"]["miners"] = [
+        {
+            "name": "m-one",
+            "listed": True,
+            "status": {"rows": 100},
+            "use": {"evidence": True, "exploratory": False},
+            "agreement": {"fairer": {"overall": {"agreed": 80, "total": 100}}},
+        },
+        {
+            "name": "m-two",
+            "listed": True,
+            "status": {"rows": 40},
+            "use": {"evidence": False, "exploratory": True},
+            "agreement": {"fairer": {"overall": {"agreed": 0, "total": 0}}},
+        },
+        {
+            "name": "m-three",
+            "listed": True,
+            "status": {"rows": 10},
+            "use": {"evidence": False, "exploratory": True},
+            "agreement": {},
+        },
+    ]
+    _rewrite(ui, "mining", mi)
+
+
 @pytest.fixture
 def meth(built: Path) -> tuple[Path, dict[str, Any]]:
+    _craft_review(built)
     return built, _craft_method(built)
 
 
@@ -509,7 +583,9 @@ def test_method_story_is_the_default_and_old_hash_links_open_the_old_views(
 ) -> None:
     ui, _m = meth
     dom = _dom(f"file://{ui}/method.html", tmp_path)
-    assert 'data-tab="story"' in dom and 'data-tab="lifecycle"' in dom
+    assert (
+        'data-tab="story"' in dom and 'data-tab="lifecycle"' in dom and 'data-tab="studied"' in dom
+    )
     assert _chapters(dom)
     for old, needle in (
         ("#tab=lifecycle", "Stage coverage"),
@@ -523,11 +599,57 @@ def test_method_story_is_the_default_and_old_hash_links_open_the_old_views(
         assert needle in _text(page), old
 
 
-def test_method_story_chapters_and_numbers_equal_the_payload(
+def test_method_story_is_the_reviews_own_method_and_numbers_equal_the_payloads(
     meth: tuple[Path, dict[str, Any]], tmp_path: Path
 ) -> None:
     ui, _m = meth
     dom = _dom(f"file://{ui}/method.html", tmp_path)
+    assert _chapters(dom) == [
+        "ch-search",
+        "ch-screening",
+        "ch-fulltext",
+        "ch-mining",
+        "ch-agreement",
+        "ch-checks",
+        "ch-written",
+        "ch-taxonomy",
+    ]
+    flat = _text(dom)
+    assert (
+        "1,100 records were identified: 1,000 from 2 databases and 100 from other routes; 50 duplicates were removed."
+        in flat
+    )
+    assert (
+        "900 of 1,100 records screened (82%); the protocol sets 3 criteria; 60 exclusions are recorded under 2 criteria; EX01 is cited most often (40 of 60 (67%))."
+        in flat
+    )
+    assert (
+        "80 of 100 full texts assessed (80%); 70 of 100 texts converted (70%); 12 full texts could not be retrieved."
+        in flat
+    )
+    assert (
+        "3 miners read the included papers and record 150 rows; 1 is an evidence miner and 2 are exploratory."
+        in flat
+    )
+    assert (
+        "two screeners agree on 130 of 150 screening decisions (87%); 1 miner has a second reading, agreeing on 80 of 100 field values (80%)."
+        in flat
+    )
+    assert (
+        "screening audits sample 2% of decisions, at least 10 records; 5 of 6 calibration records labelled (83%); 1 of 2 calibration passes passed (50%)."
+        in flat
+    )
+    assert "3 pages recorded." in flat
+    assert "1 taxonomy is registered, in 2 versions." in flat
+    # the studied topic is not named: no stage, layer or lifecycle word of the old story
+    assert "Literature review" not in flat and "paper-and-stage" not in flat
+
+
+def test_studied_lifecycle_story_chapters_and_numbers_equal_the_payload(
+    meth: tuple[Path, dict[str, Any]], tmp_path: Path
+) -> None:
+    ui, _m = meth
+    dom = _dom(f"file://{ui}/method.html#tab=studied", tmp_path)
     ids = _chapters(dom)
     assert ids == [
         "ch-stages",
@@ -536,7 +658,6 @@ def test_method_story_chapters_and_numbers_equal_the_payload(
         "ch-breadth",
         "ch-order",
         "ch-steps",
-        "ch-taxonomy",
     ]
     kicks = re.findall(r'class="ch-kick">(\d\d) ·', dom)
     assert kicks == [f"{i:02d}" for i in range(1, len(ids) + 1)]
@@ -578,8 +699,51 @@ def test_method_story_chapters_and_numbers_equal_the_payload(
         "12 steps are read from 5 papers; Literature review has the most (8 of 12 (67%))." in flat
     )
     assert "Exploratory" in flat
-    # taxonomy
-    assert "1 taxonomy is registered, in 2 versions." in flat and "t-layers v2" in flat
+
+
+def test_lifecycle_tabs_are_hidden_when_the_lifecycle_payload_is_empty(
+    meth: tuple[Path, dict[str, Any]], tmp_path: Path
+) -> None:
+    ui, m = meth
+    lc = m["lifecycle"]
+    lc["works"] = []
+    lc["matrix"] = [{**r, "n": 0, "layers": {}} for r in lc["matrix"]]
+    lc["sequences"].update(n_papers=0, n_rows=0, orders=[], loops=[])
+    m["steps"].update(n_rows=0, n_works=0)
+    _rewrite(ui, "method", m)
+    dom = _dom(f"file://{ui}/method.html", tmp_path)
+    assert 'data-tab="story"' in dom and 'data-tab="taxonomy"' in dom
+    for gone in ("studied", "lifecycle", "steps"):
+        assert f'data-tab="{gone}"' not in dom, gone
+    assert _chapters(dom)[:1] == ["ch-search"]
+    # a hash that asks for a hidden view opens the story
+    page = _dom(f"file://{ui}/method.html#tab=studied", tmp_path)
+    assert _chapters(page)[:1] == ["ch-search"]
+    page = _dom(f"file://{ui}/method.html#layer=core", tmp_path)
+    assert _chapters(page)[:1] == ["ch-search"]
+
+
+def test_review_story_leaves_out_chapters_whose_payload_has_no_data(
+    meth: tuple[Path, dict[str, Any]], tmp_path: Path
+) -> None:
+    ui, m = meth
+    so: dict[str, Any] = _payload(ui, "sources")
+    so["search"]["identification"] = {"databases": {}, "other": {}, "duplicates_removed": 0}
+    _rewrite(ui, "sources", so)
+    mi: dict[str, Any] = _payload(ui, "mining")
+    mi["miners"]["miners"] = []
+    _rewrite(ui, "mining", mi)
+    m["taxonomy"]["registered"] = []
+    _rewrite(ui, "method", m)
+    dom = _dom(f"file://{ui}/method.html", tmp_path)
+    assert _chapters(dom) == [
+        "ch-screening",
+        "ch-fulltext",
+        "ch-agreement",
+        "ch-checks",
+        "ch-written",
+    ]
+    assert "failed to load" not in _text(dom)
 
 
 def test_method_story_leaves_out_what_the_payload_lacks(
@@ -596,13 +760,20 @@ def test_method_story_leaves_out_what_the_payload_lacks(
     m["steps"].update(n_rows=0, n_works=0)
     m["taxonomy"]["registered"] = []
     _rewrite(ui, "method", m)
-    dom = _dom(f"file://{ui}/method.html", tmp_path)
+    dom = _dom(f"file://{ui}/method.html#tab=studied", tmp_path)
     assert _chapters(dom) == ["ch-stages"]
     assert "failed to load" not in _text(dom)
-    # an empty project names itself
-    m["lifecycle"]["works"] = []
-    m["lifecycle"]["matrix"] = [{**r, "n": 0, "layers": {}} for r in m["lifecycle"]["matrix"]]
-    _rewrite(ui, "method", m)
+    # a review with no search, screening, mining or taxonomy figure names itself
+    for name, edit in (
+        ("sources", lambda x: x["search"].update(identification={"databases": {}, "other": {}})),
+        ("pipeline", lambda x: x.update(stations=[])),
+        ("protocol", lambda x: x.update(criteria_excluded={}, protocol={})),
+        ("screening", lambda x: x.update(panel={}, two_screeners=[])),
+        ("mining", lambda x: x["miners"].update(miners=[])),
+    ):
+        pay: dict[str, Any] = _payload(ui, name)
+        edit(pay)
+        _rewrite(ui, name, pay)
     dom = _dom(f"file://{ui}/method.html", tmp_path)
     assert _chapters(dom) == []
     assert "so there is no story to tell" in _text(dom)
