@@ -95,6 +95,12 @@ class FakeRunner:
 
 
 @pytest.fixture(autouse=True)
+def _gather_searched(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake runner runs no search; the empty-gather pause is tested on its own."""
+    monkeypatch.setattr(conductor, "_searched_nothing", lambda *_a: False)
+
+
+@pytest.fixture(autouse=True)
 def _frame_gates_bind(monkeypatch: pytest.MonkeyPatch) -> None:
     """These tests exercise the gate mechanics through the frame step's protocol gates; a brief
     unbinds them (`TIER_UNBOUND_GATES`, tested in `test_review_loop.py`)."""

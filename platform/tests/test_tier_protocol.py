@@ -123,3 +123,18 @@ def test_where_the_protocol_gates_bind_it_stays_a_draft(
     _question(project, agent)
     result = tier_protocol.record_from_template(project, agent, _criteria(), [_q("openalex")])
     assert result.status is ProtocolStatus.DRAFT
+
+
+def test_a_query_the_source_would_refuse_is_refused_at_frame(
+    settings: Settings, clock: FixedClock, agent: Actor
+) -> None:
+    """Shakedown la-brief-3: `from_date` on arXiv was recorded and refused only at gather."""
+    project = _project(settings, clock)
+    _question(project, agent)
+    dated = PlannedQuery(source="arxiv", kind=QueryKind.KEYWORD, text="mamba vision",
+                         filters={"from_date": "2024-01-01"})  # fmt: skip
+    with pytest.raises(FactoryValidationError, match="listed_since"):
+        tier_protocol.record_from_template(project, agent, _criteria(), [dated])
+    assert current_protocol(project) is None
+    ok = dated.model_copy(update={"filters": {"listed_since": "2024-01-01"}})
+    assert tier_protocol.record_from_template(project, agent, _criteria(), [ok]).created

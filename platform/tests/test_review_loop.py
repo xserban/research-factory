@@ -47,6 +47,7 @@ class FPlan:
 
 
 _REAL_FINGERPRINT = review_loop.fingerprint
+_REAL_SEARCHED_NOTHING = conductor._searched_nothing
 
 
 class Runs:
@@ -88,6 +89,12 @@ def _step(project: Project, runs: Runs, *, retry: bool = False) -> conductor.Con
         gate_closed=_open,
         reconcile=lambda _p: [],
     )
+
+
+@pytest.fixture(autouse=True)
+def _gather_searched(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake runner runs no search; the empty-gather pause is tested on its own."""
+    monkeypatch.setattr(conductor, "_searched_nothing", lambda *_a: False)
 
 
 @pytest.fixture(autouse=True)
@@ -473,3 +480,18 @@ def test_a_queue_step_that_works_off_nothing_pauses_as_blocked(
     assert runs.stages == ["screen"]
     status = step(retry=True)
     assert status.state == "running" and runs.stages == ["screen", "screen"]
+
+
+def test_a_gather_that_ran_no_search_pauses_as_blocked(
+    settings: Settings, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shakedown la-brief-3: the planned arXiv query had a filter arXiv refuses; gather stopped
+    before any search and the conductor took the step as done."""
+    monkeypatch.setattr(conductor, "_searched_nothing", _REAL_SEARCHED_NOTHING)
+    project = _make(settings, clock, "brief")
+    runs = Runs()
+    conductor.begin_conductor(project, _plan(Tier.BRIEF, "gather", "screen"))
+    _step(project, runs)
+    status = _step(project, runs)
+    assert status.state == "paused" and status.reason == "blocked"
+    assert runs.stages == ["gather"]

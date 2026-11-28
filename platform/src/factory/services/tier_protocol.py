@@ -8,6 +8,8 @@ Invariants:
 - Refused, nothing written, for a project without a tier or a tier without a template, with no
   current question, or with queries the template does not allow (a source it does not name, or
   more per source than `queries_per_source`).
+- A planned query the source would refuse (`search.query_issues`: its kind, filters or text) is
+  refused here, so the frame session fixes it before gather tries to run it.
 - The reviewer of record is the human who created the project (the actor of `project.created`),
   never the agent that calls the tool.
 - At a tier whose protocol gates do not bind the conductor (`conductor.TIER_UNBOUND_GATES`: brief
@@ -75,6 +77,23 @@ def record_from_template(
     question = current_question(project)
     if question is None:
         raise _refuse("question", "record the question first")
+    from factory.model.search import QueryPurpose, QuerySpec
+    from factory.services.search import query_issues
+    from factory.sources.registry import default_sources
+
+    sources = default_sources()
+    bad = [
+        ValidationIssue(f"queries.{i}.{issue.field}", issue.reason)
+        for i, q in enumerate(queries)
+        for issue in query_issues(
+            project,
+            QuerySpec(source=q.source, kind=q.kind, text=q.text, filters=q.filters,
+                      purpose=QueryPurpose.SEARCH),
+            sources,
+        )
+    ]  # fmt: skip
+    if bad:  # a query the source would refuse at gather is refused here, at frame
+        raise FactoryValidationError(bad)
     try:
         spec = template.instantiate(
             question.question_id, criteria=criteria, queries=queries, reviewer=creator(project)

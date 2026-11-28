@@ -340,13 +340,38 @@ def _blocked(trail: _Trail, index: int, step: str) -> bool:
     return (runs[-1].pending or 0) > 0
 
 
+def _searched_nothing(project: Project, trail: _Trail, index: int, step: str) -> bool:
+    """Whether a `gather` step whose proposer has run left no search run of purpose `search` in this
+    conductor run (a seed lookup is a probe): the gather session stopped on a refusal, and an
+    empty corpus must not pass as done."""
+    if stage_of_step(step) != "gather":
+        return False
+    first = trail.started.id
+    events = read_typed(
+        project.paths.events_dir, project.catalog, ("query.registered", "search.run_started")
+    )
+    searches = {
+        str(e.payload["query_id"])
+        for e in events
+        if e.type == "query.registered"
+        and isinstance(spec := e.payload["spec"], dict)
+        and spec.get("purpose") == "search"
+    }
+    return not any(
+        e.type == "search.run_started" and e.id > first and str(e.payload["query_id"]) in searches
+        for e in events
+    )
+
+
 def _effective_closed(project: Project, trail: _Trail) -> set[tuple[int, str]]:
     """`_closed_roles`, minus the proposer of a queue step that must run again (`_more_to_run`),
     and adjusted for the round of a review loop (`_loop_open`)."""
     closed = _closed_roles(trail)
     for index, step in enumerate(trail.meta.steps):
         if (index, "proposer") in closed and (
-            _more_to_run(project, trail, index, step) or _blocked(trail, index, step)
+            _more_to_run(project, trail, index, step)
+            or _blocked(trail, index, step)
+            or _searched_nothing(project, trail, index, step)
         ):
             closed.discard((index, "proposer"))
         if review_loop.is_loop_step(step):
@@ -623,11 +648,19 @@ def _decide(
     if waiting_gate is not None:
         return _Decision("wait", index, stage_id, None, "human-gate", waiting_gate,
                          f"gate {waiting_gate} awaits a human")  # fmt: skip
-    if role == "proposer" and not retry and _blocked(trail, index, stage_id):
+    if (
+        role == "proposer"
+        and not retry
+        and (_blocked(trail, index, stage_id) or _searched_nothing(project, trail, index, stage_id))
+        and any(
+            e.payload["step"] == index and e.payload["role"] == "proposer"
+            for e in trail.payloads("step_finished")
+        )
+    ):
         return _Decision(
             "pause", index, stage_id, role, "blocked",
-            detail=f"the {stage_id} run worked off no unit and units are pending; see its log, "
-            "fix the cause and advance with retry",
+            detail=f"the {stage_id} run did no work (no unit worked off, or no search run); see "
+            "its log, fix the cause and advance with retry",
         )  # fmt: skip
     disputed = _disputed(project, trail, index)
     if disputed is not None:
