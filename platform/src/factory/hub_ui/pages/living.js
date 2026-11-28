@@ -512,8 +512,21 @@ HUB.load(['shell', 'living']).then(d => {
       : ran.length ? `${num(ran.length)} of ${num(srcs.length)} watched sources have finished a cycle; ${num(due.length)} ${due.length === 1 ? 'is' : 'are'} due now.`
         : `No watch cycle has run yet; the plan lists ${num(srcs.length)} ${srcs.length === 1 ? 'source' : 'sources'}, ${num(due.length)} due now.`;
     const tbl = srcs.length ? `<div class="lv-scroll"><table class="t"><thead><tr><th>Source</th><th>Mode</th><th class="r">Every (days)</th><th>Last cycle</th><th>Finished</th><th>Next due</th></tr></thead><tbody>${srcs.map(s => `<tr><td>${esc(srcName(s.source))}</td><td>${esc(s.mode)}</td><td class="r">${fmt(s.interval_days)}</td><td class="mono">${esc(s.last_cycle || 'none yet')}</td><td>${s.last_finished_at ? esc(day10(s.last_finished_at)) : 'never'}</td><td>${s.due ? '<b>due now</b>' : (s.next_due ? esc(day10(s.next_due)) : 'not scheduled')}</td></tr>`).join('')}</tbody></table></div>` : '';
+    const CY = Array.isArray(L.cycles) ? L.cycles : [];
+    let cycPlots = '';
+    if (CY.length) {
+      const cats = CY.map((c, i) => ({ label: day10(c.started_at).slice(5) || String(i + 1), long: `${c.cycle_id} (${day10(c.started_at)})` }));
+      storyDraw.cycfound = w => CH.columns({ width: w, height: 200, label: 'Records found per watch cycle', unit: 'records', cats, series: [{ key: 'found', label: 'records found', tone: 'l-core', values: CY.map(c => c.found) }] });
+      storyDraw.cycnew = w => CH.columns({ width: w, height: 200, label: 'New works per watch cycle, by screening outcome', unit: 'works', cats, series: [
+        { key: 'included', label: 'included', tone: 'inc', values: CY.map(c => c.included) },
+        { key: 'excluded', label: 'screened, not included', tone: 'exc', values: CY.map(c => Math.max(0, c.screened - c.included)) },
+        { key: 'open', label: 'not screened yet', tone: 'mut', values: CY.map(c => Math.max(0, c.new - c.screened)) }] });
+      const tot = k => CY.reduce((t, c) => t + (c[k] || 0), 0);
+      cycPlots = `<p class="ch-sub">${num(CY.length)} ${CY.length === 1 ? 'cycle' : 'cycles'}: ${num(tot('found'))} records found, ${num(tot('new'))} new after deduplication, ${xofy(tot('included'), tot('screened'), 'screened works included')}.</p>`
+        + CH.slot('cycfound', 'Records found per watch cycle') + CH.slot('cycnew', 'New works per watch cycle, by screening outcome');
+    }
     add({ id: 'cycles', kicker: 'The watch', title: 'Watch cycles', lead: cyc, count: srcs.length ? `${num(srcs.length)} sources` : 'no cycle', info: inf(M.watch),
-      body: tbl + (W.open_cycle ? `<p class="ch-cap">A cycle is open: ${esc(W.open_cycle)}.</p>` : '')
+      body: tbl + cycPlots + (W.open_cycle ? `<p class="ch-cap">A cycle is open: ${esc(W.open_cycle)}.</p>` : '')
         + (ages.length ? `<p class="ch-sub">Days since each source was last searched</p>` + CH.hbars(ages.map(s => ({ label: srcName(s.source), value: s.days_ago, tone: s.days_ago > 14 ? 'exc' : 'acc', note: s.latest_search })), { label: 'Days since the latest search, by source', unit: 'days' }) : '') });
 
     /* 2. what came in */

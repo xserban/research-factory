@@ -278,6 +278,28 @@ def _craft_living(ui: Path) -> dict[str, Any]:
         ],
     }
     lv["horizon"]["sources"] = [{"source": "arxiv", "latest_search": "2026-11-17", "days_ago": 11}]
+    lv["cycles"] = [
+        {
+            "cycle_id": "cyc_1",
+            "started_at": "2026-11-10T09:00:00Z",
+            "finished_at": "2026-11-10T10:00:00Z",
+            "status": "complete",
+            "found": 40,
+            "new": 12,
+            "screened": 10,
+            "included": 4,
+        },
+        {
+            "cycle_id": "cyc_2",
+            "started_at": "2026-11-17T09:00:00Z",
+            "finished_at": "2026-11-17T10:00:00Z",
+            "status": "complete",
+            "found": 25,
+            "new": 5,
+            "screened": 5,
+            "included": 3,
+        },
+    ]
     fams = lv["families"]
     first, second = fams[0], fams[1]
     lv["heartbeat"] = {
@@ -305,6 +327,7 @@ def _no_living_data(ui: Path) -> None:
         "sources": [],
     }
     lv["horizon"]["sources"] = []
+    lv["cycles"] = []
     lv["heartbeat"] = {
         "total": 0,
         "first_day": None,
@@ -394,3 +417,15 @@ def test_living_page_clicks_raise_no_script_error(built: Path) -> None:
     _craft_living(built)
     result = _drive(built / "living.html")
     assert result["done"] and not result["errors"], result["errors"][:5]
+
+
+def test_living_story_cycle_chapter_draws_per_cycle_columns(built: Path, tmp_path: Path) -> None:
+    _craft_living(built)
+    dom = _dom(f"file://{built}/living.html", tmp_path)
+    flat = _text(dom[dom.index('id="ch-cycles"') : dom.index('id="ch-found"')])
+    assert (
+        "2 cycles: 65 records found, 17 new after deduplication, 7 of 15 screened works included"
+        in flat
+    )
+    assert 'aria-label="Records found per watch cycle"' in dom
+    assert 'aria-label="New works per watch cycle, by screening outcome"' in dom

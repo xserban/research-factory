@@ -195,6 +195,7 @@ def test_living_payload_is_json_safe(project: Project) -> None:
         "heartbeat",
         "feed",
         "updates",
+        "cycles",
     }
     assert payload["feed_river"]["total"] == 2
     assert set(payload["methods"]) == set(hl.METHODS)
@@ -292,3 +293,61 @@ def test_updates_block_on_an_empty_project(project: Project) -> None:
 def test_new_methods_are_plain_sentences() -> None:
     for key in ("feed_status", "feed_cards", "reactions", "updates", "watch", "growth"):
         assert hl.METHODS[key].endswith(".")
+
+
+def _decide(project: Project, work: str, verdict: str, n: int) -> None:
+    from sqlalchemy import text
+
+    with project.index.connect() as conn, conn.begin():
+        conn.execute(
+            text(
+                "INSERT INTO decisions (decision_id, work_id, pass_label, phase, stage, verdict, "
+                "quote, rationale, protocol_id, task_id, event_id) VALUES "
+                "(:d, :w, 'A', 'main', 'title_abstract', :v, '', '', 'p', 't', :e)"
+            ),
+            {"d": f"d{n}", "w": work, "v": verdict, "e": f"e{n}"},
+        )
+
+
+def test_cycles_one_row_per_watch_cycle_with_counts_from_the_index(
+    project: Project, agent: Any, human: Any, mock_sources: Any
+) -> None:
+    from datetime import timedelta
+
+    from factory.living.counts import new_work_ids, source_counts
+    from factory.services.watch import watch_run
+    from tests.watch_helpers import ScriptedSource, adapters, by_text, record, watch_ready
+
+    watch_ready(project, agent, human, mock_sources)
+    a = [record("Alpha methods for sparse graphs", author="Ana Li", year=2021)]
+    b = [record("Beta bounds on federated drift", author="Bo Chen", year=2022)]
+    first = watch_run(
+        project,
+        sources=adapters(ScriptedSource(by_text({"attention": [a], "transformers": [b]}))),
+        trigger="scheduler",
+    )
+    project.clock.advance(timedelta(days=8))  # type: ignore[attr-defined]
+    second = watch_run(
+        project,
+        sources=adapters(ScriptedSource(by_text({"attention": [a], "transformers": [b]}))),
+        trigger="scheduler",
+    )
+    assert first is not None and second is not None
+    news = new_work_ids(project, first.cycle_id)
+    assert len(news) == 2
+    _decide(project, news[0], "include", 1)
+    _decide(project, news[1], "exclude", 2)
+    rows = hl.cycles_block(project)
+    assert [r["cycle_id"] for r in rows] == [first.cycle_id, second.cycle_id]
+    r1, r2 = rows
+    assert r1["started_at"] and r1["finished_at"] and r1["status"] == "complete"
+    counts = source_counts(project, first.cycle_id)
+    assert r1["found"] == sum(c.retrieved for c in counts) == 2
+    assert r1["new"] == sum(c.new_works for c in counts) == 2
+    assert (r1["screened"], r1["included"]) == (2, 1)
+    assert r2["new"] == 0 and (r2["screened"], r2["included"]) == (0, 0)
+    assert hl.living_payload(project)["cycles"] == rows
+
+
+def test_cycles_is_empty_without_a_watch_cycle(project: Project) -> None:
+    assert hl.cycles_block(project) == []

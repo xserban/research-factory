@@ -646,6 +646,51 @@ def updates_block(project: Project) -> dict[str, Any]:
     return data
 
 
+def cycles_block(project: Project) -> list[dict[str, Any]]:
+    """One row per watch cycle in start order: id, start, end, status, records found (the records
+    the cycle's latest runs retrieved), new after deduplication (works no earlier run had), and how
+    many of those new works have a current title/abstract verdict (screened) and an include
+    (included). Counts come from the index (`living.counts`) and are never typed."""
+    from factory.living.counts import new_work_ids, source_counts
+
+    project.index.sync()
+    with project.index.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT cycle_id, started_at, finished_at, status FROM watch_cycles "
+                "ORDER BY started_at, cycle_id"
+            )
+        ).all()
+    out: list[dict[str, Any]] = []
+    for cycle_id, started, finished, status in rows:
+        cid = str(cycle_id)
+        counts = source_counts(project, cid)
+        new = new_work_ids(project, cid)
+        verdicts: dict[str, set[str]] = defaultdict(set)
+        if new:
+            with project.index.connect() as conn:
+                for w, v in conn.execute(
+                    text(
+                        "SELECT work_id, verdict FROM decisions WHERE superseded_by IS NULL "
+                        "AND stage = 'title_abstract'"
+                    )
+                ):
+                    verdicts[str(w)].add(str(v))
+        out.append(
+            {
+                "cycle_id": cid,
+                "started_at": str(started),
+                "finished_at": None if finished is None else str(finished),
+                "status": str(status),
+                "found": sum(c.retrieved for c in counts),
+                "new": len(new),
+                "screened": sum(1 for w in new if w in verdicts),
+                "included": sum(1 for w in new if "include" in verdicts.get(w, ())),
+            }
+        )
+    return out
+
+
 # payload --------------------------------------------------------------------------------------
 
 
@@ -668,6 +713,7 @@ def living_payload(project: Project, *, top_k: int = TOP_K) -> dict[str, Any]:
         "heartbeat": _plain(beat),
         "feed": feed,
         "updates": updates_block(project),
+        "cycles": cycles_block(project),
     }
 
 
