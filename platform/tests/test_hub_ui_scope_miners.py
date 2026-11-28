@@ -89,12 +89,12 @@ def test_miner_page_field_counts_shrink_to_the_scope_and_agreement_is_labelled(
     hub: tuple[Path, str, str], tmp_path: Path
 ) -> None:
     ui, _early, _late = hub
-    whole = _dom(ui, tmp_path / "a", "miners.html", "#m=m-test")
+    whole = _dom(ui, tmp_path / "a", "miners.html", "#m=m-test&tab=details")
     assert "2 of 2 papers in scope" in _text(whole) and "whole pass, not scoped" not in whole
     before = _bars(whole)
     assert sum(before.values()) >= 3 and before["Pro"] >= 1
 
-    scoped = _dom(ui, tmp_path / "b", "miners.html", f"#m=m-test&scope.from={LATE}")
+    scoped = _dom(ui, tmp_path / "b", "miners.html", f"#m=m-test&tab=details&scope.from={LATE}")
     text = _text(scoped)
     assert "1 of 2 papers in scope" in text
     after = _bars(scoped)
@@ -125,7 +125,7 @@ def test_empty_scope_reads_zero_not_missing_rows(
     hub: tuple[Path, str, str], tmp_path: Path
 ) -> None:
     ui, _e, _l = hub
-    dom = _dom(ui, tmp_path, "miners.html", "#m=m-test&scope.from=2030-01")
+    dom = _dom(ui, tmp_path, "miners.html", "#m=m-test&tab=details&scope.from=2030-01")
     assert "0 of 2 papers in scope" in _text(dom)
     after = _bars(dom)
     assert after["Pro"] == after["Con"] == after["Other"] == 0
