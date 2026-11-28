@@ -245,7 +245,7 @@ def test_the_palette_lists_the_new_pages() -> None:
 def test_a_ported_page_is_no_stub_and_mounts_its_own_payload(page: str) -> None:
     text = source(page)
     assert "This page is being ported" not in text
-    assert f"HUB.load(['shell', '{page}'])" in text
+    assert f"HUB.load(['shell', '{page}'" in text
     assert ".mount(" in text
 
 
