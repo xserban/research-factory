@@ -296,6 +296,79 @@ def test_one_run_at_a_time(project: Project, fake: FakeRunner) -> None:
     assert again.state == "running" and len(fake.calls) == 1
 
 
+def test_an_open_run_is_reconciled_before_the_step_is_read(
+    project: Project, fake: FakeRunner
+) -> None:
+    conductor.begin_conductor(project, plan("frame", "gather"))
+    first = conductor.advance(project, start_run=fake.start_run, pending=_idle, gate_closed=_open)
+    assert first.run_id is not None
+    fake.open.add(first.run_id)
+    calls: list[str] = []
+
+    def reconcile(p: Project) -> list[str]:
+        calls.append(p.paths.slug)
+        fake.open.discard(first.run_id or "")
+        return [first.run_id or ""]
+
+    status = conductor.advance(
+        project, start_run=fake.start_run, pending=_idle, gate_closed=_open, reconcile=reconcile
+    )
+    assert calls == ["demo"]
+    assert [e.payload["stage_id"] for e in _events(project, "conductor.step_finished")] == ["frame"]
+    assert status.state == "running" and fake.stages == ["frame", "gather"]
+
+
+def test_a_reconcile_that_closes_nothing_keeps_the_run_open(
+    project: Project, fake: FakeRunner
+) -> None:
+    conductor.begin_conductor(project, plan("frame", "gather"))
+    first = conductor.advance(project, start_run=fake.start_run, pending=_idle, gate_closed=_open)
+    fake.open.add(first.run_id or "")
+    status = conductor.advance(
+        project, start_run=fake.start_run, pending=_idle, gate_closed=_open, reconcile=lambda _p: []
+    )
+    assert status.state == "running" and status.run_id == first.run_id
+    assert _events(project, "conductor.step_finished") == [] and len(fake.calls) == 1
+
+
+def test_a_finished_run_without_a_watcher_closes_its_step(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run a CLI `advance` started outlives that process: its watcher is gone, the process has
+    exited 0 and left its exit file. The next `advance` must close the step (it once stayed open
+    while the time budget ran)."""
+    monkeypatch.setattr(runner, "_pid_alive", lambda pid: False)
+    monkeypatch.setattr(runner, "_advance_after", lambda p: None)
+
+    def start_unwatched(p: Project, stage: str, *, unit_cap: int) -> str:
+        run_id = p.ids.new("rnr")
+        folder = p.paths.dir / "runs" / run_id
+        folder.mkdir(parents=True)
+        (folder / "pid").write_text("999999", encoding="utf-8")
+        (folder / "exit").write_text("0\n", encoding="utf-8")
+        payload = RunnerStarted(
+            run_id=run_id,
+            stage=stage,
+            model="claude-sonnet-5-5",
+            allowed_tools=("mcp__factory__project_status",),
+            prompt_blob=p.blobs.put(b"p"),
+            unit_cap=unit_cap,
+            counts_before={},
+            command=("claude",),
+        )
+        p.record([p.events.make("runner.started", payload, p.system_actor())])
+        return run_id
+
+    conductor.begin_conductor(project, plan("frame", "gather"))
+    first = conductor.advance(project, start_run=start_unwatched, pending=_idle, gate_closed=_open)
+    assert first.state == "running" and first.run_id is not None
+    status = conductor.advance(project, start_run=start_unwatched, pending=_idle, gate_closed=_open)
+    finished = _events(project, "conductor.step_finished")
+    closed = [(e.payload["stage_id"], e.payload["outcome"]) for e in finished]
+    assert closed == [("frame", "complete")]
+    assert status.run_id != first.run_id
+
+
 # -------------------------------------------------------------------------------- stop rules
 
 
