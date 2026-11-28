@@ -430,7 +430,37 @@ def adoption_records(ctx: HubContext) -> list[hub_lenses.AdoptionRecord]:
     return out
 
 
+def lens_slots(project: Project) -> dict[str, dict[str, str]]:
+    """The name, description and source of each of the four lens slots, from the miner field that
+    feeds it in this project (its facet or profile dimension), never from the code.
+
+    A slot with no dimension, or whose miner is not listed in the protocol, is fed by nothing: its
+    label is the slot key and its `source` is empty, which the page reports instead of a name."""
+    profile = site_corpus.load_profile(project)
+    listed = site_corpus._listed_schemas(project)
+    out: dict[str, dict[str, str]] = {}
+    for slot in LENS_DIMS:
+        dim = profile.dim(slot)
+        miner = profile.miner_of(dim[2]) if dim is not None else ""
+        if dim is None or not miner or miner not in listed:
+            out[slot] = {"label": slot, "description": "", "source": ""}
+            continue
+        facet = profile.extra.get(dim[0])
+        out[slot] = {
+            "label": dim[1] or slot,
+            "description": facet.description if facet is not None else "",
+            "source": f"{miner}.{dim[3]}",
+        }
+    return out
+
+
 def build_lenses(ctx: HubContext) -> dict[str, Any]:
+    payload = _build_lenses(ctx)
+    payload["slots"] = lens_slots(ctx.project)
+    return payload
+
+
+def _build_lenses(ctx: HubContext) -> dict[str, Any]:
     return hub_lenses.lenses_payload(
         lens_works(ctx),
         matrix_dims=("technique", "architecture"),

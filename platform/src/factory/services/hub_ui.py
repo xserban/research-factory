@@ -596,7 +596,12 @@ PAGES: Final[dict[str, PageSpec]] = {
         ("shell", "landscape", "landscape_uses"),
     ),
     "sources": PageSpec("sources", "Sources", "pages/sources.js", ("shell", "sources")),
-    "method": PageSpec("method", "Method", "pages/method.js", ("shell", "method")),
+    "method": PageSpec(
+        "method",
+        "Method",
+        "pages/method.js",
+        ("shell", "method", "pipeline", "sources", "protocol", "screening", "mining"),
+    ),
     "miners": PageSpec("miners", "Miners", "pages/miners.js", ("shell", "mining")),
     "data": PageSpec("data", "Extracted data", "pages/data.js", ("shell", "mining")),
     "leaderboard": PageSpec(

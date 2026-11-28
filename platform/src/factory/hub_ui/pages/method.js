@@ -1,17 +1,25 @@
-/* Method page: The story (default), Lifecycle, Steps and Taxonomy. Payload: method (services/hub_method.py). Every number comes
-   from the payload; the nine stages, the name map and the sequence counts are computed there. The only counts
-   made here are the filtered ones (layer, mode, text), taken over rows the payload carries.
-   Hash state: tab, layer, mode, stage (an arc joins two stages with "|"), seq (t:a>b, l:a>b, o:<n>, s:<stage>),
-   sstage, actor, chk, lim, q (steps), tax, v, cat (taxonomy). A hash with any of these and no tab opens the
-   Lifecycle (the old default); an empty hash opens the story. */
-HUB.load(['shell', 'method']).then(d => {
+/* Method page. The story (default) tells the REVIEW's own method (search, screening, full text, mining, agreement,
+   checks, synthesis, categories) from the payloads the hub already builds (sources, pipeline, protocol, screening,
+   mining, method); it names nothing of the studied topic. The lifecycle of the studied systems (Studied lifecycle,
+   Lifecycle detail, Steps) comes from the method payload (services/hub_method.py) and is shown only where that payload
+   has data; Taxonomy lists the registered taxonomies. Every number comes from a payload; the nine stages, the name map
+   and the sequence counts are computed there. The only counts made here are the filtered ones (layer, mode, text),
+   taken over rows the payload carries.
+   Hash state: tab (story, studied, lifecycle, steps, taxonomy), layer, mode, stage (an arc joins two stages with "|"),
+   seq (t:a>b, l:a>b, o:<n>, s:<stage>), sstage, actor, chk, lim, q (steps), tax, v, cat (taxonomy). A hash with any of
+   the lifecycle keys and no tab opens the Lifecycle detail when it has data; otherwise the story. */
+HUB.load(['shell', 'method', 'pipeline', 'sources', 'protocol', 'screening', 'mining']).then(d => {
   const H = HUB.init(d.shell);
   const main = H.mount({ page: 'method', crumb: 'Method' });
   const { esc, fmt, info } = H;
   const M = d.method, L = M.lifecycle, SQ = L.sequences, ST = M.steps, TX = M.taxonomy, ME = M.methods || {};
   const STAGES = L.stages, NAME = Object.fromEntries(STAGES.map(s => [s.id, s.name]));
   const ids = STAGES.map(s => s.id), N = ids.length, IDX = Object.fromEntries(ids.map((s, i) => [s, i]));
-  const TABS = [['story', 'The story'], ['lifecycle', 'Lifecycle'], ['steps', 'Steps'], ['taxonomy', 'Taxonomy']];
+  const PL = d.pipeline || {}, SO = d.sources || {}, PR = d.protocol || {}, SC = d.screening || {}, MI = d.mining || {};
+  /* The lifecycle of the studied systems has data only when some paper is placed in a stage or a step is read. */
+  const hasLife = (L.works || []).length > 0 || (L.matrix || []).some(r => r.n > 0) || SQ.n_papers > 0;
+  const hasSteps = ST.n_rows > 0 || hasLife;
+  const TABS = [['story', 'The story'], ...(hasLife ? [['studied', 'Studied lifecycle'], ['lifecycle', 'Lifecycle detail']] : []), ...(hasSteps ? [['steps', 'Steps']] : []), ['taxonomy', 'Taxonomy']];
   const ACTOR_LABEL = { automated: 'automated', 'human-assisted': 'human-assisted', human: 'human', 'not-stated': 'not stated', '': 'not stated' };
   const ACTOR_COLOR = { automated: 'var(--acc)', 'human-assisted': 'var(--h-feedback)', human: 'var(--h-collab)' };
   const actorColor = a => ACTOR_COLOR[a] || 'var(--h-null)';
@@ -74,7 +82,7 @@ HUB.load(['shell', 'method']).then(d => {
   const OLD_KEYS = ['layer', 'mode', 'stage', 'seq', 'sstage', 'actor', 'chk', 'lim', 'q', 'tax', 'v', 'cat'];
   const readHash = () => {
     const p = H.hash.get();
-    S.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : OLD_KEYS.some(k => p.get(k)) ? 'lifecycle' : 'story';
+    S.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : hasLife && OLD_KEYS.some(k => p.get(k)) ? 'lifecycle' : 'story';
     S.layer = p.get('layer') || 'all'; S.mode = p.get('mode') || 'any'; S.stage = p.get('stage') || '';
     S.seq = p.get('seq') || ''; S.sstage = p.get('sstage') || 'all';
     S.actor = p.get('actor') || 'any'; S.chk = p.get('chk') === '1'; S.lim = p.get('lim') === '1'; S.q = p.get('q') || '';
@@ -313,11 +321,9 @@ HUB.load(['shell', 'method']).then(d => {
       ${g.dimensions.map(dm => `<h3 class="h3">${esc(dm.title)}</h3><table class="t"><thead><tr><th>Category</th><th>Keyword pattern</th></tr></thead><tbody>${dm.categories.map(c => `<tr><td>${esc(c.name)}</td><td><code>${esc(c.pattern || '(matches none)')}</code></td></tr>`).join('')}</tbody></table>`).join('')}</details>`;
   }
 
-  /* ---------- The story: one chapter per part of the method the payload describes ---------- */
-  /* A chapter whose data the payload lacks is left out. Whole-pass figures: this page has no scope. Missing from
-     the payload (not added here): agreement or audit figures for the stage miner, a date or run for each miner
-     pass, and the search, screening and synthesis stages of the review itself (they sit on Pipeline and Sources). */
-  function storyChapters() {
+  /* ---------- Studied lifecycle: one chapter per part of the lifecycle payload ---------- */
+  /* A chapter whose data the payload lacks is left out. Whole-pass figures: this page has no scope. */
+  function studiedChapters() {
     const CH = window.HUB_CH, num = CH.num, pctT = CH.pctText, xofy = CH.xofy;
     const inf = (h, l) => h ? info(h, l) : '';
     const chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
@@ -394,8 +400,115 @@ HUB.load(['shell', 'method']).then(d => {
           '<p class="ch-cap">Exploratory: the ' + esc(ST.miner) + ' miner has no calibration, so these steps are for reading, not evidence.</p>' });
     }
 
-    /* 7. taxonomies */
-    const reg = TX.registered || [];
+    return chs;
+  }
+
+  /* ---------- The story: the review's own method, from the payloads the hub already builds ---------- */
+  /* Nothing here names the studied topic. A chapter whose payload has no data is left out. Whole-pass figures: this
+     page has no scope. Missing from the payloads (not added here): the audit results (records audited, errors found). */
+  function reviewChapters() {
+    const CH = window.HUB_CH, num = CH.num, xofy = CH.xofy;
+    const inf = (h, l) => h ? info(h, l) : '';
+    const chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
+    const plural = (n, a, b) => num(n) + ' ' + (n === 1 ? a : b);
+    const sum = a => a.reduce((t, x) => t + (x || 0), 0);
+    const short = (t, n) => { t = String(t || ''); return t.length > n ? t.slice(0, n - 1).trim() + '…' : t; };
+    const station = k => (PL.stations || []).find(x => x.key === k);
+    const safe = fn => { try { fn(); } catch (e) { /* a payload shaped for another project: no chapter */ } };
+
+    /* 1. search: where the records came from */
+    safe(() => {
+      const idf = (SO.search || {}).identification; if (!idf) return;
+      const dbs = Object.entries(idf.databases || {}), oth = Object.entries(idf.other || {}).filter(r => r[1] > 0);
+      const D = sum(dbs.map(r => r[1])), O = sum(oth.map(r => r[1])), ident = D + O; if (ident <= 0) return;
+      const dup = idf.duplicates_removed || 0;
+      add({ id: 'search', kicker: 'Search', title: 'Where the records came from',
+        lead: plural(ident, 'record was', 'records were') + ' identified: ' + num(D) + ' from ' + plural(dbs.length, 'database', 'databases') + (O ? ' and ' + num(O) + ' from other routes' : '') + '; ' + plural(dup, 'duplicate was', 'duplicates were') + ' removed.',
+        count: plural(ident, 'record', 'records'), info: inf((SO.methods || {}).identification, 'About the identification counts'),
+        body: CH.hbars([...dbs, ...oth].map((r, i) => ({ label: H.pretty(r[0]), value: r[1], of: ident, tone: i < dbs.length ? 'acc' : 'l-benchmark', note: i < dbs.length ? 'database' : 'other route' })), { label: 'Records identified, by route', max: ident, unit: 'records' }) });
+    });
+
+    /* 2. screening: how far it got and what the criteria excluded */
+    safe(() => {
+      const st = station('screen'), excl = PR.criteria_excluded || {};
+      const spec = ((PR.protocol || {}).spec) || {}, crit = spec.criteria || [];
+      const tot = Object.entries(excl).map(([id, by]) => ({ id, n: sum(Object.values(by || {})) })).filter(r => r.n > 0).sort((a, b) => b.n - a.n || a.id.localeCompare(b.id));
+      const all = sum(tot.map(r => r.n));
+      if (!st && !tot.length) return;
+      const text = id => { const c = crit.find(x => x.id === id); return c ? short(c.statement || c.rule, 70) : ''; };
+      const parts = [];
+      if (st) parts.push(xofy(st.n, st.of, st.sub || 'records screened'));
+      if (crit.length) parts.push('the protocol sets ' + plural(crit.length, 'criterion', 'criteria'));
+      if (tot.length) parts.push(plural(all, 'exclusion is', 'exclusions are') + ' recorded under ' + plural(tot.length, 'criterion', 'criteria') + '; ' + tot[0].id + ' is cited most often (' + xofy(tot[0].n, all) + ')');
+      add({ id: 'screening', kicker: 'Screening', title: 'How the records were screened',
+        lead: parts.join('; ') + '.', count: st ? xofy(st.n, st.of) : plural(all, 'exclusion', 'exclusions'),
+        info: inf((PR.methods || {}).criteria, 'About the criteria'),
+        body: tot.length ? CH.hbars(tot.slice(0, 12).map(r => ({ label: r.id, value: r.n, of: all, tone: 'exc', note: text(r.id) })), { label: 'Exclusions, by criterion (both stages)', max: all, unit: 'exclusions' }) + (tot.length > 12 ? '<p class="ch-cap">Showing 12 of ' + num(tot.length) + ' criteria.</p>' : '') : '<p class="ch-empty">No exclusion is recorded yet.</p>' });
+    });
+
+    /* 3. full text: how many were read and converted */
+    safe(() => {
+      const f = station('fulltext'), c = station('convert'); if (!f && !c) return;
+      const acq = SO.acquisition || {};
+      const parts = [f ? xofy(f.n, f.of, f.sub || 'full texts assessed') : '', c ? xofy(c.n, c.of, c.sub || 'texts converted') : ''].filter(Boolean);
+      if (acq.not_retrieved > 0) parts.push(plural(acq.not_retrieved, 'full text could not be retrieved', 'full texts could not be retrieved'));
+      add({ id: 'fulltext', kicker: 'Full text', title: 'Reading the papers in full', lead: parts.join('; ') + '.', count: xofy((f || c).n, (f || c).of),
+        info: inf((SO.methods || {}).acquisition, 'About the retrieval'),
+        body: CH.hbars([f, c].filter(Boolean).map((x, i) => ({ label: x.label, value: x.n, of: x.of, tone: i ? 'l-benchmark' : 'inc', note: x.sub || '' })), { label: 'Full-text coverage', unit: '' }) });
+    });
+
+    /* 4. mining: what the miners read */
+    safe(() => {
+      const ms = ((MI.miners || {}).miners || []).filter(m => m.listed !== false); if (!ms.length) return;
+      const rows = ms.map(m => ({ name: m.name, n: (m.status || {}).rows || 0, ev: !!(m.use || {}).evidence, ex: !!(m.use || {}).exploratory }));
+      const total = sum(rows.map(r => r.n)), ev = rows.filter(r => r.ev).length, ex = rows.filter(r => r.ex).length;
+      const shown = rows.slice().sort((a, b) => b.n - a.n || a.name.localeCompare(b.name)).slice(0, 12);
+      add({ id: 'mining', kicker: 'Mining', title: 'What the miners read',
+        lead: plural(ms.length, 'miner reads', 'miners read') + ' the included papers and ' + (ms.length === 1 ? 'records ' : 'record ') + plural(total, 'row', 'rows') + '; ' + num(ev) + ' ' + (ev === 1 ? 'is an evidence miner' : 'are evidence miners') + ' and ' + num(ex) + ' ' + (ex === 1 ? 'is exploratory' : 'are exploratory') + '.',
+        count: plural(ms.length, 'miner', 'miners'), info: inf((MI.methods || {}).miners, 'About the miners'),
+        body: CH.hbars(shown.map(r => ({ label: r.name, value: r.n, tone: r.ev ? 'inc' : 'acc', note: r.ev ? 'evidence' : r.ex ? 'exploratory' : '' })), { label: 'Rows recorded, by miner', unit: 'rows' }) + (rows.length > shown.length ? '<p class="ch-cap">Showing 12 of ' + num(rows.length) + ' miners.</p>' : '') });
+    });
+
+    /* 5. agreement: two screeners, two readings */
+    safe(() => {
+      const sr = (SC.two_screeners || []).filter(r => r.phase === 'screening' && r.n > 0);
+      const mr = ((MI.miners || {}).miners || []).map(m => ({ name: m.name, o: ((m.agreement || {}).fairer || {}).overall })).filter(r => r.o && r.o.total > 0);
+      if (!sr.length && !mr.length) return;
+      const parts = [];
+      if (sr.length) parts.push('two screeners agree on ' + xofy(sum(sr.map(r => r.agree)), sum(sr.map(r => r.n)), 'screening decisions'));
+      if (mr.length) parts.push(plural(mr.length, 'miner has', 'miners have') + ' a second reading, agreeing on ' + xofy(sum(mr.map(r => r.o.agreed)), sum(mr.map(r => r.o.total)), 'field values'));
+      const rows = [...sr.map(r => ({ label: H.pretty(r.stage) + ' screening', value: r.agree, of: r.n, tone: 'inc', note: r.kappa != null ? 'kappa ' + r.kappa.toFixed(2) : '' })), ...mr.slice(0, 12).map(r => ({ label: r.name, value: r.o.agreed, of: r.o.total, tone: 'l-core' }))];
+      add({ id: 'agreement', kicker: 'Agreement', title: 'Where two readings were compared',
+        lead: parts.join('; ') + '.', count: plural(sr.length + mr.length, 'comparison', 'comparisons'), info: inf((SC.methods || {}).two_screeners || (MI.methods || {}).fairer, 'About agreement'),
+        body: CH.hbars(rows, { label: 'Agreeing decisions or field values, by comparison', unit: '' }) });
+    });
+
+    /* 6. checks: audits and calibration the protocol sets */
+    safe(() => {
+      const spec = ((PR.protocol || {}).spec) || {}, scr = spec.screening, cal = (SC.panel || {}).calibration;
+      if (!scr && !(cal && cal.drawn > 0)) return;
+      const bits = [];
+      if (scr && scr.audit_fraction != null) bits.push('screening audits sample ' + CH.pctText(scr.audit_fraction, 1) + ' of decisions, at least ' + plural(scr.audit_minimum || 0, 'record', 'records'));
+      if (cal && cal.drawn > 0) bits.push(xofy(cal.labelled, cal.drawn, 'calibration records labelled'));
+      const fr = [...new Set((spec.miners || []).map(m => m.audit_fraction).filter(x => x != null))];
+      const passed = cal && cal.passed ? Object.values(cal.passed) : [];
+      add({ id: 'checks', kicker: 'Checks', title: 'How the work is checked',
+        lead: (bits.join('; ') || 'No audit or calibration is set') + (passed.length ? '; ' + xofy(passed.filter(Boolean).length, passed.length, 'calibration passes passed') : '') + '.',
+        count: cal && cal.drawn > 0 ? xofy(cal.labelled, cal.drawn) : '', info: inf((SC.methods || {}).calibration, 'About calibration'),
+        body: (cal && cal.drawn > 0 ? CH.hbars([{ label: 'Calibration records labelled', value: cal.labelled, of: cal.drawn, tone: 'inc' }], { label: 'Calibration draw', unit: 'records' }) : '')
+          + (fr.length ? '<p class="ch-cap">Miners are audited at ' + fr.map(x => CH.pctText(x, 1)).join(' or ') + ' of their output.</p>' : '') });
+    });
+
+    /* 7. synthesis and write-up */
+    safe(() => {
+      const down = ['synthesize', 'report'].map(station).filter(x => x && x.n > 0); if (!down.length) return;
+      add({ id: 'written', kicker: 'Write-up', title: 'From findings to a report', lead: down.map(x => xofy(x.n, x.of, x.sub)).join('; ') + '.', count: xofy(down[0].n, down[0].of),
+        body: CH.hbars(down.map((x, i) => ({ label: x.label, value: x.n, of: x.of, tone: i ? 'l-adjacent' : 'l-applied', note: x.sub || '' })), { label: 'Synthesis and write-up', unit: '' }) });
+    });
+
+    /* 8. taxonomies */
+    safe(() => {
+      const reg = TX.registered || [];
     if (reg.length) {
       const nv = reg.reduce((a, r) => a + (r.versions || []).length, 0);
       add({ id: 'taxonomy', kicker: 'Taxonomy', title: 'The categories the project uses',
@@ -405,14 +518,15 @@ HUB.load(['shell', 'method']).then(d => {
           (r.open_proposals ? ' · ' + plural(r.open_proposals, 'open proposal', 'open proposals') : ''), tip: r.name + ': ' + plural(v.n_categories || 0, 'category', 'categories') + ' in the latest version' }; }),
           { label: 'Categories in the latest version of each taxonomy' }) });
     }
+    });
     return chs;
   }
-  function mountStory() {
-    const root = main.querySelector('#mt-story');
+  function mountStory(rootId, chapters, none, intro) {
+    const root = main.querySelector(rootId);
     const CH = window.HUB_CH;
-    const chs = storyChapters();
-    if (!chs.length) { root.innerHTML = '<p class="meta">No stage, step or taxonomy is recorded yet, so there is no story to tell.</p>'; return; }
-    root.innerHTML = '<p class="meta">' + CH.num(chs.length) + ' chapters, from the stages to the categories. Whole-pass figures: no scope applies here.</p>' +
+    const chs = chapters();
+    if (!chs.length) { root.innerHTML = '<p class="meta">' + none + '</p>'; return; }
+    root.innerHTML = '<p class="meta">' + CH.num(chs.length) + ' chapters, ' + intro + ' Whole-pass figures: no scope applies here.</p>' +
       CH.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CH.chapter).join('');
     const draw = {}; chs.forEach(c => { if (c.draw) draw[c.id] = c.draw; });
     storyView = CH.mount(root, { tip: H.tip, draw });
@@ -421,14 +535,15 @@ HUB.load(['shell', 'method']).then(d => {
   /* ---------- page ---------- */
   function render() {
     if (storyView) { storyView.destroy(); storyView = null; }
-    const body = { story: () => '<div id="mt-story"></div>', lifecycle, steps: stepsView, taxonomy: taxView }[S.tab]();
-    main.innerHTML = H.header({ title: 'Method', sub: 'The story of the stages, then lifecycle, steps and taxonomy.', level: 1 }) +
+    const body = { story: () => '<div id="mt-story"></div>', studied: () => '<div id="mt-studied"></div>', lifecycle, steps: stepsView, taxonomy: taxView }[S.tab]();
+    main.innerHTML = H.header({ title: 'Method', sub: 'How the review was carried out, from the search to the write-up.', level: 1 }) +
       `<div class="mt-tabs"><div class="seg" role="tablist" aria-label="Method view">${TABS.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-pressed="${k === S.tab}">${l}</button>`).join('')}</div></div>` + body;
     const q = main.querySelector('#mt-q');
     if (q) q.oninput = () => { const pos = q.selectionStart; H.hash.set({ q: q.value || null }); readHash(); render(); const n = main.querySelector('#mt-q'); n.focus(); n.setSelectionRange(pos, pos); };
     const target = S.tab === 'taxonomy' && S.cat ? document.getElementById(S.cat) : null;
     if (target) target.scrollIntoView({ block: 'center' });
-    if (S.tab === 'story') mountStory();
+    if (S.tab === 'story') mountStory('#mt-story', reviewChapters, 'No search, screening, mining or taxonomy figure is recorded yet, so there is no story to tell.', 'from the search to the categories.');
+    if (S.tab === 'studied') mountStory('#mt-studied', studiedChapters, 'No stage, step or sequence of the studied systems is recorded yet, so there is no story to tell.', 'from the stages to the steps.');
   }
   main.addEventListener('click', e => {
     const a = e.target.closest('[data-open],[data-tab],[data-f],[data-node],[data-arc],[data-seq],[data-clear],[data-tab-go],[data-sstage],[data-tax]');

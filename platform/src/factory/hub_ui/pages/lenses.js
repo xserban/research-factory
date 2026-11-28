@@ -82,12 +82,30 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     residual: ['Residual', 'How far a cell is from its expected count, in standard steps: (found - expected) divided by the square root of expected. Beyond +2 or -2 is clearly more or less than chance.'],
     hop: ['Hop', 'One citation step. At hop 1 a paper cites, or is cited by, the focus paper directly; hop 2 is one step further out.'],
     coded: ['Coded', 'A paper whose value for this field a miner has recorded, with the sentence it was based on.'],
-    chain: ['Design chain', 'One paper’s path through the four fields: technique, architecture, automated span and human role.'],
     gini: ['Gini coefficient', 'A measure of concentration: 0 when every paper is cited equally, close to 1 when a few papers receive nearly all citations.'],
     cramer: ['Cramér’s V', 'Strength of association between two coded fields, from 0 (unrelated) to 1 (one fixes the other). Corrected for small samples.'],
   });
-  const FLD = { technique: 'Technique', architecture: 'Architecture', span: 'Automated span', human: 'Human role', layer: 'Layer' };
-  const FNAME = { technique: T('technique', 'technique'), architecture: T('architecture', 'architecture'), span: T('span', 'automated span'), human: T('human', 'human role'), layer: T('layer', 'layer') };
+  /* The four slots are named by the miner field that feeds each one in this project (`lenses.slots`); a slot fed by
+     nothing keeps its key and is reported on the page. No name is held here. */
+  const SLOTS = ['technique', 'architecture', 'span', 'human'];
+  const SL = LZ.slots || {};
+  const fed = k => !!(SL[k] && SL[k].source);
+  const unfed = SLOTS.filter(k => !fed(k));
+  const slotLabel = k => (SL[k] && SL[k].label) || k;
+  const FLD = { layer: 'Layer' };
+  for (const k of SLOTS) {
+    FLD[k] = slotLabel(k).charAt(0).toUpperCase() + slotLabel(k).slice(1);
+    H.GLOSSARY[k] = [FLD[k], fed(k) ? (SL[k].description || 'Read from the miner field ' + SL[k].source + '.') : 'No miner field feeds this slot in this project, so every paper is not coded for it.'];
+  }
+  const lcFirst = s => s.charAt(0).toLowerCase() + s.slice(1);
+  const FNAME = { layer: T('layer', 'layer') };
+  for (const k of SLOTS) FNAME[k] = T(k, lcFirst(FLD[k]));
+  H.GLOSSARY.chain = ['Design chain', 'One paper’s path through the four fields: ' + SLOTS.map(k => lcFirst(FLD[k])).join(', ') + '.'];
+  const slotNote = () => {
+    const parts = SLOTS.filter(fed).map(k => `<b>${esc(FLD[k])}</b> <span class="mono">${esc(SL[k].source)}</span>`);
+    const none = unfed.length ? `<p class="meta" id="lzUnfed">No miner field feeds ${unfed.map(k => '<b>' + esc(k) + '</b>').join(', ')} in this project; ${unfed.length === 1 ? 'that field reads' : 'those fields read'} “Not coded” for every paper.</p>` : '';
+    return (parts.length ? `<p class="meta" id="lzSlots">Fields read: ${parts.join(' · ')}.</p>` : '') + none;
+  };
   const NC = 'Not coded', REST = 'Rest';
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const monthName = w => (w.month ? MON[w.month - 1] + ' ' : '') + (w.year ?? '');
@@ -310,7 +328,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     const topLinks = C.links.map(l => [...l].sort((a, b) => b[2] - a[2])[0]);
     return {
       title: 'How systems are built',
-      info: infoPanel('How AI scientist systems are typically put together, from technique through to the human role.',
+      info: infoPanel(`How the papers’ fields line up, from ${lcFirst(FLD.technique)} through to ${lcFirst(FLD.human)}.`,
         `Each paper is one path through four columns: ${FNAME.technique}, ${FNAME.architecture}, ${FNAME.span} and ${FNAME.human}. Band and node widths show how many papers share a step. Hover a node or band to trace it, click to list its papers. “Rest” pools the less common values.`,
         `${methodsText('chains')} ${fmt(C.n)} papers.`),
       lead: biggest[0] ? `The biggest step in each column is <b>${esc(lab(dims[0], biggest[0].name))}</b>, <b>${esc(lc(lab(dims[1], biggest[1].name)))}</b>, <b>${esc(lc(lab(dims[2], biggest[2].name)))}</b> and <b>${esc(lc(lab(dims[3], biggest[3].name)))}</b>.` : '',
@@ -351,7 +369,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
           hit.addEventListener('focus', touch); hit.addEventListener('blur', () => paint([]));
         }));
         if ((host.clientWidth || W) < Wc) host.insertAdjacentHTML('beforeend', '<p class="meta">Scroll sideways to see all four columns.</p>');
-        host.insertAdjacentHTML('beforeend', '<div class="legend"><span><span class="sw" style="background:var(--acc)"></span>Accent: the band or node you point at</span><span>Last column coloured by human role</span></div>');
+        host.insertAdjacentHTML('beforeend', `<div class="legend"><span><span class="sw" style="background:var(--acc)"></span>Accent: the band or node you point at</span><span>Last column coloured by ${esc(lcFirst(FLD.human))}</span></div>`);
       },
     };
   };
@@ -479,7 +497,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     const info = infoPanel('When each technique first appeared, and how widely it has been used since.',
       'Rows are techniques, grouped by the stage of research they belong to; columns are half-years. A cell is the number of papers using that technique in that half-year; darker is more. A ring marks the half-year in which a technique is first seen.',
       `${methodsText('technique_adoption')} ${esc(A.coverage_note)}`);
-    if (!ok) return { title: 'Technique adoption', info, lead: '', controls: '', noList: true, draw(host) { host.innerHTML = emptyView('Technique adoption appears here once technique readings are recorded.'); } };
+    if (!ok) return { title: 'Technique adoption', info, lead: '', controls: '', noList: true, draw(host) { host.innerHTML = emptyView('No technique-miner readings are recorded in this project, so there is no adoption view.'); } };
     const cellMap = new Map(A.cells.map(c => [c.technique + '|' + c.period, c]));
     const stageOf = {}; for (const c of A.cells) stageOf[c.technique] ??= c.stage;
     const totalOf = {}; for (const c of A.cells) totalOf[c.technique] = (totalOf[c.technique] || 0) + c.works;
@@ -541,7 +559,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
       draw(host, W, sel) {
         const gut = W < 560 ? 70 : 104, rowH = 54, gap = 3, pw = W - gut - 4, rowsN = LV.length - k + 1;
         const svg = svgIn(host, W, rowsN * (rowH + gap) + 6);
-        const levels = ['All papers', 'Layer', 'Technique', 'Architecture'];
+        const levels = ['All papers', FLD.layer, FLD.technique, FLD.architecture];
         for (let r = 0; r < rowsN; r++) tx(svg, gut - 10, r * (rowH + gap) + rowH / 2 + 4, r === 0 ? (k ? levels[k] : 'All') : levels[k + r], 'lbl-m', { 'text-anchor': 'end' });
         const blocks = [];
         const lay = (nd, x, w, row, path) => { let cx = x; for (const c of nd.children || []) { const ww = w * c.count / nd.count; blocks.push({ row, x: cx, w: ww, c, path: [...path, c.name], lvl: path.length }); lay(c, cx, ww, row + 1, [...path, c.name]); cx += ww; } };
@@ -729,7 +747,7 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     const hv = w => raw(w, 'human');
     return `<div class="hd"><h3 class="h3" style="margin:0">Papers in this selection</h3>
       <button class="chip" aria-pressed="true" id="clrSel" aria-label="Remove selection: ${esc(res.parts.join(', '))}"><span>+</span> ${esc(res.parts.join(' and '))} <span class="n">${fmt(n)} paper${n === 1 ? '' : 's'}</span><span class="x" aria-hidden="true">×</span></button></div>
-      ${n ? `<div class="scrollx"><table class="t"><thead><tr><th>Title</th><th>Layer</th><th class="c-h">Human role</th><th class="c-m">Month</th><th class="r">Cited</th>${extra ? '<th></th>' : ''}</tr></thead><tbody>
+      ${n ? `<div class="scrollx"><table class="t"><thead><tr><th>Title</th><th>Layer</th><th class="c-h">${esc(FLD.human)}</th><th class="c-m">Month</th><th class="r">Cited</th>${extra ? '<th></th>' : ''}</tr></thead><tbody>
       ${shown.map(w => `<tr tabindex="0" data-open="${esc(w.id)}"><td><span class="ttl">${esc(w.title)}</span><div class="meta2">${esc(lab('human', hv(w)))} · ${esc(monthName(w))}</div></td><td class="lay"><span class="dot" style="background:${H.layerColor(w.layer)}"></span> ${esc(H.layerLabel(w.layer))}</td><td class="c-h"><span class="dot" style="background:${H.humanColor(hv(w))}"></span> ${esc(lab('human', hv(w)))}</td><td class="c-m num">${esc(monthName(w))}</td><td class="r">${w.cited_here}</td>${extra ? `<td>${extra(w)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
       ${n > shown.length ? `<p><button class="btn" id="showAll">Show all ${fmt(n)} papers</button></p>` : ''}` : `<p class="empty">No paper ${scopeOn() ? 'in this scope ' : ''}matches this selection.${scopeOn() ? '' : ' This combination is a gap in the corpus.'}</p>`}`;
   }
@@ -869,14 +887,14 @@ mark{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 -2px 0 var(--
     });
     return { chs, draw };
   }
-  const HEAD = () => H.header({ level: 1, title: 'Lenses', sub: 'Different cuts through the same papers.', infoHtml: `<b>What it shows</b> The same ${fmt(EW.length)} papers, cut in different ways.<p><span class=k>How to read it.</span> Pick a lens below. Every mark in a chart leads to the papers behind it, listed underneath. Each lens has its own ⓘ with the question it answers and how to read it.</p>` });
+  const HEAD = () => H.header({ level: 1, title: 'Lenses', sub: 'Different cuts through the same papers.', infoHtml: `<b>What it shows</b> The same ${fmt(EW.length)} papers, cut in different ways.<p><span class=k>How to read it.</span> Pick a lens below. Every mark in a chart leads to the papers behind it, listed underneath. Each lens has its own ⓘ with the question it answers and how to read it.</p>` }) + slotNote();
   function storyRender() {
     const { chs, draw } = storyChapters(), emptyScope = SRES.n === 0 && SRES.N > 0;
     const others = LENSES.filter(([k]) => !chs.some(c => (c.lens || c.id) === k));
     main.innerHTML = HEAD() + tabBar(true) + '<div id="lscope"></div>' + (emptyScope ? emptyScopeHTML() : '')
       + (chs.length ? `<div id="lzStory" aria-live="polite"><p class="meta">${CHK.num(chs.length)} chapter${chs.length === 1 ? '' : 's'}, one per lens that has data. Influence follows the scope bar; the other lenses count the whole corpus.</p>${CHK.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker })))}${chs.map(CHK.chapter).join('')}</div>
         <p class="meta lz-more">Not drawn here: ${others.map(([k, nm]) => `<a href="#${esc(SCOPE.merge('lens=' + k, SCOPE.current()))}">${esc(nm)}</a>`).join(', ') || 'none'}. They need a chosen paper, a search or a loaded table, or the payload has no data for them.</p>`
-        : `<p class="empty" id="lzNone">No lens has data to draw yet. The lenses read the coded fields of the project’s miners (the technique and design-approach miners) and the references between papers; run those miners and extract the references, and the chapters appear by themselves. The lenses are still open under “All lenses”.</p>`)
+        : `<p class="empty" id="lzNone">No lens has data to draw yet. The lenses read the coded fields of the project’s miners and the references between papers; run those miners and extract the references, and the chapters appear by themselves. The lenses are still open under “All lenses”.</p>`)
       + `<p class="meta" style="margin-top:22px">About these counts ${H.info(esc(H.SETS_NOTE), 'About these counts')}</p>`;
     SCOPE.renderLine(document.getElementById('lscope'), SRES, {});
     const el = document.getElementById('lzStory');
