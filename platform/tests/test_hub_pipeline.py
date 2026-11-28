@@ -255,3 +255,58 @@ def test_stations_show_the_pending_units_under_the_station_that_runs_them(
     assert by["screen"]["pending"] == 4 and by["mine"]["pending"] == 5
     assert by["search"]["pending"] is None
     assert hpl.stations(hb.HubContext(world))[1]["pending"] is None
+
+
+def test_timeline_has_one_series_per_stage_and_totals_match_the_index(
+    mined_world: Project,  # noqa: F811
+) -> None:
+    from sqlalchemy import text
+
+    tl = payload(mined_world)["timeline"]
+    assert tl["grain"] in ("day", "month")
+    periods = tl["periods"]
+    assert periods == sorted(periods) and len(set(periods)) == len(periods)
+    assert set(tl["stages"]) == {"found", "screened", "included", "converted", "mined"}
+    for series in tl["stages"].values():
+        assert len(series) == len(periods) and all(isinstance(n, int) and n >= 0 for n in series)
+    with mined_world.index.connect() as conn:
+        found = conn.execute(text("SELECT COALESCE(SUM(retrieved_count),0) FROM runs")).scalar()
+        screened = conn.execute(
+            text("SELECT COUNT(*) FROM decisions WHERE superseded_by IS NULL")
+        ).scalar()
+        included = conn.execute(
+            text("SELECT COUNT(*) FROM decisions WHERE superseded_by IS NULL AND verdict='include'")
+        ).scalar()
+        converted = conn.execute(text("SELECT COUNT(*) FROM document_conversions")).scalar()
+        mined = conn.execute(
+            text(
+                "SELECT COUNT(*) FROM extraction_rows WHERE superseded_by IS NULL "
+                "AND pass_label='A' AND schema_ref LIKE 'm-%'"
+            )
+        ).scalar()
+    totals = {k: sum(v) for k, v in tl["stages"].items()}
+    assert totals["screened"] == screened and totals["included"] == included
+    assert totals["converted"] == converted
+    assert totals["found"] == found
+    assert totals["mined"] <= mined  # fixture rows are inserted without events
+
+
+def test_timeline_exclusion_reasons_sum_to_the_exclude_verdicts(
+    mined_world: Project,  # noqa: F811
+) -> None:
+    from sqlalchemy import text
+
+    ex = payload(mined_world)["timeline"]["exclusions"]
+    with mined_world.index.connect() as conn:
+        n = conn.execute(
+            text("SELECT COUNT(*) FROM decisions WHERE superseded_by IS NULL AND verdict='exclude'")
+        ).scalar()
+    assert sum(v for by in ex.values() for v in by.values()) == n
+    for stage, by in ex.items():
+        assert stage and all(isinstance(c, str) and v > 0 for c, v in by.items())
+
+
+def test_timeline_buckets_by_month_when_the_log_spans_many_days() -> None:
+    assert hpl._grain(["2026-01-01", "2026-01-02"]) == ("day", 10)
+    many = [f"2026-{m:02d}-{d:02d}" for m in range(1, 5) for d in range(1, 29)]
+    assert hpl._grain(many) == ("month", 7)
