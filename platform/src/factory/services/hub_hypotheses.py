@@ -21,10 +21,10 @@ Invariants:
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from factory.errors import FactoryValidationError, ValidationIssue
 from factory.events.envelope import Actor
@@ -213,6 +213,66 @@ def _entry(item: QueueItem, order_by: tuple[str, ...]) -> dict[str, Any]:
     return out
 
 
+def event_stamps(project: Project, ids: Iterable[str | None]) -> dict[str, dict[str, str]]:
+    """When and by whom each event was recorded: `{event_id: {at, by, kind}}` from the index's
+    `events` table (`at` the event timestamp, `by` the actor id as recorded, `kind` human, agent
+    or system). Ids that are None or unknown are left out."""
+    wanted = sorted({i for i in ids if i})
+    out: dict[str, dict[str, str]] = {}
+    with project.index.connect() as conn:
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            stmt = text(
+                "SELECT id, ts, actor_id, actor_kind FROM events WHERE id IN :ids"
+            ).bindparams(bindparam("ids", expanding=True))
+            for i, ts, actor, kind in conn.execute(stmt, {"ids": chunk}):
+                out[str(i)] = {"at": str(ts), "by": str(actor), "kind": str(kind)}
+    return out
+
+
+def _lead_stamps(project: Project) -> dict[str, dict[str, Any]]:
+    """Per lead: when it was recorded and, if decided, when and by whom."""
+    with project.index.connect() as conn:
+        rows = conn.execute(text("SELECT lead_id, event_id, decision_event_id FROM leads")).all()
+    stamps = event_stamps(project, [i for r in rows for i in (r.event_id, r.decision_event_id)])
+    return {
+        str(r.lead_id): {
+            "recorded": stamps.get(str(r.event_id)),
+            "decided": stamps.get(str(r.decision_event_id)) if r.decision_event_id else None,
+        }
+        for r in rows
+    }
+
+
+def _hypothesis_stamps(project: Project) -> dict[str, dict[str, Any]]:
+    """Per hypothesis: when it was drafted, registered, abandoned and concluded (None if not)."""
+    with project.index.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT h.hypothesis_id, h.event_id, h.abandoned_event_id, h.conclusion_event_id, "
+                "r.event_id AS registered_event FROM hypotheses h "
+                "LEFT JOIN hypothesis_registrations r ON r.hypothesis_id = h.hypothesis_id"
+            )
+        ).all()
+    stamps = event_stamps(
+        project,
+        [
+            i
+            for r in rows
+            for i in (r.event_id, r.abandoned_event_id, r.conclusion_event_id, r.registered_event)
+        ],
+    )
+    return {
+        str(r.hypothesis_id): {
+            "drafted": stamps.get(str(r.event_id)),
+            "registered": stamps.get(str(r.registered_event)) if r.registered_event else None,
+            "abandoned": stamps.get(str(r.abandoned_event_id)) if r.abandoned_event_id else None,
+            "concluded": stamps.get(str(r.conclusion_event_id)) if r.conclusion_event_id else None,
+        }
+        for r in rows
+    }
+
+
 def _lineage(project: Project) -> dict[str, int]:
     """Relations and ideas the project holds (lineage), counted from the index."""
     with project.index.connect() as conn:
@@ -225,6 +285,7 @@ def _lineage(project: Project) -> dict[str, int]:
 
 def _leads(project: Project, metrics: dict[str, dict[str, Any]]) -> dict[str, Any]:
     views = leads_service.list_leads(project)
+    when = _lead_stamps(project)
     by_state: dict[str, list[dict[str, Any]]] = {s: [] for s in LEAD_STATES}
     totals = dict.fromkeys(LEAD_STATES, 0)
     for v in sorted(views, key=lambda x: x.lead_id, reverse=True):
@@ -248,6 +309,8 @@ def _leads(project: Project, metrics: dict[str, dict[str, Any]]) -> dict[str, An
                 "decision": v.decision,
                 "reason": v.reason,
                 "note": v.note,
+                "recorded": (when.get(v.lead_id) or {}).get("recorded"),
+                "decided": (when.get(v.lead_id) or {}).get("decided"),
                 "entry": metrics.get(v.lead_id),
             }
         )
@@ -259,11 +322,13 @@ def _reviews(project: Project) -> dict[str, list[dict[str, Any]]]:
     with project.index.connect() as conn:
         rows = conn.execute(
             text(
-                "SELECT hypothesis_id, h_version, recommend, items_json, critic_model, eligible "
+                "SELECT hypothesis_id, h_version, recommend, items_json, critic_model, eligible, "
+                "event_id "
                 "FROM hypothesis_reviews ORDER BY event_id"
             )
         ).all()
     out: dict[str, list[dict[str, Any]]] = {}
+    when = event_stamps(project, [str(r.event_id) for r in rows])
     for r in rows:
         items: dict[str, str] = json.loads(str(r.items_json))
         out.setdefault(str(r.hypothesis_id), []).append(
@@ -273,6 +338,8 @@ def _reviews(project: Project) -> dict[str, list[dict[str, Any]]]:
                 "failed": sorted(k for k, v in items.items() if v == "fail"),
                 "critic_model": None if r.critic_model is None else str(r.critic_model),
                 "eligible": bool(r.eligible),
+                "at": (when.get(str(r.event_id)) or {}).get("at"),
+                "by": (when.get(str(r.event_id)) or {}).get("by"),
             }
         )
     return out
@@ -361,6 +428,7 @@ def rq_groups(project: Project) -> list[dict[str, Any]]:
 def _hypotheses(project: Project) -> dict[str, Any]:
     views = hypotheses_service.list_hypotheses(project)
     reviews = _reviews(project)
+    when = _hypothesis_stamps(project)
     required = project_mode(project).value != "exploratory"
     totals = dict.fromkeys(HYPOTHESIS_STATES, 0)
     shown: list[dict[str, Any]] = []
@@ -390,6 +458,11 @@ def _hypotheses(project: Project) -> dict[str, Any]:
                 "gates": _gates(v, mine, review_required=required),
                 "abandon_reason": v.abandon_reason,
                 "conclusion": v.conclusion,
+                "drafted": (when.get(v.hypothesis_id) or {}).get("drafted"),
+                "registered": (when.get(v.hypothesis_id) or {}).get("registered"),
+                "abandoned": (when.get(v.hypothesis_id) or {}).get("abandoned"),
+                "concluded": (when.get(v.hypothesis_id) or {}).get("concluded"),
+                "review_dates": [r["at"] for r in mine if r["eligible"] and r["at"]],
             }
         )
     return {"items": shown, "totals": totals, "total": len(views), "cap": HYPOTHESIS_CAP}

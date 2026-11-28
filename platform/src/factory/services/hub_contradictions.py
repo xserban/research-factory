@@ -15,6 +15,9 @@ Invariants:
 - The topic of a pair is the `about` value of its two rows as stored with the proposal (else as
   served now): the shared value, both values joined when they differ, else `NO_TOPIC`. A stale
   pair keeps its stored topic and shows no served labels, which belong to another row.
+- `proposed` is when and by whom the pair was proposed and `decided` the latest human decision
+  (time, actor id and kind, confirm or reject, the rationale), both read from the events; either
+  is None when there is none.
 - `seed` carries the fields that start a spar from the pair (hypothesis text and selection); the
   button that uses them belongs to the chat page. `decide` holds the CLI commands: the hub has no
   write route for a decision, and a decision is the researcher's act.
@@ -28,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import text
 
 from factory.document.quotes import quote_span
+from factory.events.reader import read_typed
 from factory.model.findings import parse_row_ref, row_ref
 from factory.services.context import Project
 from factory.services.conversions import conversion_manifest
@@ -108,6 +112,41 @@ def _paragraph(
     return shown, None if span is None else list(span)
 
 
+def _history(project: Project) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """When and by whom each pair was proposed, and its governing decision.
+
+    Read from the proposal and decision events (the index keeps neither time nor rationale). The
+    governing decision is the latest one by a human, as the projection folds it; a decision by an
+    agent is not one and is ignored. `by` is the actor id as recorded, `kind` its kind."""
+    proposed: dict[str, dict[str, Any]] = {}
+    decided: dict[str, dict[str, Any]] = {}
+    events = read_typed(
+        project.paths.events_dir,
+        project.catalog,
+        ("contradiction.proposed", "contradiction.decided"),
+    )
+    for e in events:
+        cid = str(e.payload.get("contradiction_id", ""))
+        if e.type == "contradiction.proposed":
+            proposed.setdefault(
+                cid,
+                {
+                    "at": e.ts.isoformat().replace("+00:00", "Z"),
+                    "by": e.actor.id,
+                    "kind": e.actor.kind,
+                },
+            )
+        elif e.actor.kind == "human":
+            decided[cid] = {
+                "at": e.ts.isoformat().replace("+00:00", "Z"),
+                "by": e.actor.id,
+                "kind": e.actor.kind,
+                "decision": str(e.payload.get("decision", "")),
+                "rationale": str(e.payload.get("rationale", "")),
+            }
+    return proposed, decided
+
+
 def contradictions_payload(project: Project) -> dict[str, Any]:
     """The Contradictions page data (see the module invariants)."""
     served = ServedRows(project)
@@ -124,6 +163,7 @@ def contradictions_payload(project: Project) -> dict[str, Any]:
                 )
             ).all()
         }
+    proposed_by, decided_by = _history(project)
     manifests: dict[str, Any] = {}
     topics: dict[str, list[dict[str, Any]]] = defaultdict(list)
     counts: Counter[str] = Counter()
@@ -172,6 +212,8 @@ def contradictions_payload(project: Project) -> dict[str, Any]:
                 "id": v.contradiction_id,
                 "state": state,
                 "note": str(e.note or ""),
+                "proposed": proposed_by.get(v.contradiction_id),
+                "decided": decided_by.get(v.contradiction_id),
                 "a": a,
                 "b": b,
                 "seed": {

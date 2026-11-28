@@ -118,6 +118,10 @@ def test_payload_groups_by_topic_with_state_counts_and_seed(
         "confirm": f"factory contradictions confirm {ident} --rationale '...'",
         "reject": f"factory contradictions reject {ident} --rationale '...'",
     }
+    # proposed by the agent; nothing decided yet
+    assert pair["decided"] is None
+    assert pair["proposed"]["by"] == agent.id and pair["proposed"]["kind"] == "agent"
+    assert pair["proposed"]["at"].endswith("Z") and pair["proposed"]["at"][:4] == "2026"
     # a researcher's decision moves the pair; the proposer's own event does not
     # (the human actor is a different session)
     finders.decide_contradiction(
@@ -126,6 +130,11 @@ def test_payload_groups_by_topic_with_state_counts_and_seed(
     out = hc.contradictions_payload(project)
     assert out["counts"]["accepted"] == 1 and out["counts"]["proposed"] == 0
     assert out["topics"][0]["pairs"][0]["state"] == "accepted"
+    decided = out["topics"][0]["pairs"][0]["decided"]
+    assert decided["by"] == other_session_human.id and decided["kind"] == "human"
+    assert decided["decision"] == "confirm"
+    assert decided["rationale"] == "same topic, opposite result"
+    assert decided["at"] >= out["topics"][0]["pairs"][0]["proposed"]["at"]
 
 
 def test_empty_payload_is_ready_and_counts_zero(project: Project) -> None:
