@@ -546,7 +546,6 @@ OPENALEX_FILTERS: Final = frozenset(
         "cited_by_count",
         "primary_topic.id",
         "topics.id",
-        "concepts.id",
         "authorships.author.id",
         "authorships.institutions.id",
         "primary_location.source.id",
