@@ -1,5 +1,5 @@
 /* Living review page. Payloads: shell (as-of stamp) and living (feed river, horizon, heartbeat, methods,
-   from services/hub_living.py). Every number comes from the payloads. Tabs: Feed, Updates, By day, How current, Heartbeat.
+   from services/hub_living.py). Every number comes from the payloads. Tabs: The story (default), Feed, Updates, By day, How current, Heartbeat.
    Acts (served only, each behind an inline confirm, never on load): feed react / add / configure, watch configure, close week,
    add a link, and the hub-level feed run / refetch with a bounded runner poll. */
 HUB.load(['shell', 'living']).then(d => {
@@ -20,6 +20,9 @@ HUB.load(['shell', 'living']).then(d => {
   if (!document.getElementById('lv-style')) {
     const st = document.createElement('style'); st.id = 'lv-style';
     st.textContent = `
+.lv-story .ch-sub{margin:14px 0 4px;font:500 var(--t-s) var(--f-ui);color:var(--mut)}
+.lv-story .ch-list{margin:6px 0 0;padding-left:18px;font:400 var(--t-s) var(--f-ui)}
+.lv-story .ch-list li{margin:3px 0}
 .lv-lead{max-width:44ch;margin:14px 0 0}
 .lv-tabs{margin:22px 0 20px;display:flex;flex-wrap:wrap;gap:12px;align-items:center}
 .lv-card{padding:18px 18px 12px}
@@ -122,12 +125,13 @@ HUB.load(['shell', 'living']).then(d => {
   const panel = (what, read, how) => `<b>What it shows</b> ${what}${read ? `<p><span class=k>How to read it.</span> ${read}</p>` : ''}${how ? `<p><span class=k>How it’s computed.</span> ${esc(how)}</p>` : ''}`;
   const empty = msg => `<div class="card lv-empty">${esc(msg)}</div>`;
 
-  const TABS = [['feed', 'Feed'], ['updates', 'Updates'], ['river', 'By day'], ['horizon', 'How current'], ['beat', 'Heartbeat']];
-  const st = { tab: 'feed', day: null, fam: 'all', route: 'all', order: 'rank', layout: 'grid' };
+  const TABS = [['story', 'The story'], ['feed', 'Feed'], ['updates', 'Updates'], ['river', 'By day'], ['horizon', 'How current'], ['beat', 'Heartbeat']];
+  const st = { tab: 'story', day: null, fam: 'all', route: 'all', order: 'rank', layout: 'grid' };
   try { st.layout = localStorage.getItem('hub-living-layout') === 'list' ? 'list' : 'grid'; } catch (e) { /* storage may be blocked */ }
   const readHash = () => {
     const p = H.hash.get();
-    st.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : 'feed';
+    /* a hash that carries a feed, day, family or route filter and no tab is an old link: it opens the Feed */
+    st.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : (['day', 'fam', 'route', 'order'].some(k => p.get(k)) ? 'feed' : 'story');
     st.day = p.get('day') || null; st.fam = p.get('fam') || 'all';
     st.route = p.get('route') || 'all'; st.order = ['new', 'old'].includes(p.get('order')) ? p.get('order') : 'rank';
   };
@@ -487,17 +491,124 @@ HUB.load(['shell', 'living']).then(d => {
     return { lead, info, body };
   }
 
+  /* ---------------- The story (HUB_CH kit) ----------------
+     One chapter per question the payload can answer: the watch cycles, what came in, the screening per snapshot, what changed
+     since the last snapshot, the heartbeat and the feed. Whole pass: this page has no scope. A project with no cycle says so.
+     Missing from the payload (not added here): one row per watch cycle (id, start, end, records found, screened, included),
+     the cycle id on each addition (the additions carry a route and a day only), the screening counts per cycle. */
+  let storyView = null, storyDraw = {};
+  const TONES = ['acc', 'inc', 'l-core', 'l-benchmark', 'l-applied', 'l-adjacent', 'exc', 'l-background'];
+  const ROUTE_TONE = { watch: 'inc', search: 'l-core', chase: 'l-benchmark', inbox: 'l-adjacent', feed: 'acc', other: 'mut' };
+  const day10 = s => String(s || '').slice(0, 10);
+  function storyChapters() {
+    const CH = window.HUB_CH, num = CH.num, xofy = CH.xofy, chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
+    const inf = h => h ? H.info(esc(h), 'About this chapter') : '';
+    const W = UPD.watch || { sources: [] }, srcs = W.sources || [], A = UPD.additions || [], G = UPD.growth || [], O = UPD.open_period, B = UPD.baseline;
+
+    /* 1. the watch cycles */
+    const ran = srcs.filter(s => s.last_cycle), due = srcs.filter(s => s.due);
+    const ages = (HOR.sources || []).filter(s => s.days_ago != null);
+    const cyc = !srcs.length ? (W.has_plan ? 'The watch plan names no source, so no cycle has run.' : 'No watch plan is recorded and no cycle has run.')
+      : ran.length ? `${num(ran.length)} of ${num(srcs.length)} watched sources have finished a cycle; ${num(due.length)} ${due.length === 1 ? 'is' : 'are'} due now.`
+        : `No watch cycle has run yet; the plan lists ${num(srcs.length)} ${srcs.length === 1 ? 'source' : 'sources'}, ${num(due.length)} due now.`;
+    const tbl = srcs.length ? `<div class="lv-scroll"><table class="t"><thead><tr><th>Source</th><th>Mode</th><th class="r">Every (days)</th><th>Last cycle</th><th>Finished</th><th>Next due</th></tr></thead><tbody>${srcs.map(s => `<tr><td>${esc(srcName(s.source))}</td><td>${esc(s.mode)}</td><td class="r">${fmt(s.interval_days)}</td><td class="mono">${esc(s.last_cycle || 'none yet')}</td><td>${s.last_finished_at ? esc(day10(s.last_finished_at)) : 'never'}</td><td>${s.due ? '<b>due now</b>' : (s.next_due ? esc(day10(s.next_due)) : 'not scheduled')}</td></tr>`).join('')}</tbody></table></div>` : '';
+    add({ id: 'cycles', kicker: 'The watch', title: 'Watch cycles', lead: cyc, count: srcs.length ? `${num(srcs.length)} sources` : 'no cycle', info: inf(M.watch),
+      body: tbl + (W.open_cycle ? `<p class="ch-cap">A cycle is open: ${esc(W.open_cycle)}.</p>` : '')
+        + (ages.length ? `<p class="ch-sub">Days since each source was last searched</p>` + CH.hbars(ages.map(s => ({ label: srcName(s.source), value: s.days_ago, tone: s.days_ago > 14 ? 'exc' : 'acc', note: s.latest_search })), { label: 'Days since the latest search, by source', unit: 'days' }) : '') });
+
+    /* 2. what came in */
+    if (A.length) {
+      const routes = Object.keys(UPD.routes || {}).filter(r => (UPD.routes[r] || 0) > 0);
+      const days = [...new Set(A.map(a => day10(a.added_at)).filter(Boolean))].sort();
+      const series = routes.map(r => ({ key: r, label: H.pretty(r), tone: ROUTE_TONE[r] || 'mut', values: days.map(dd => A.filter(a => a.route === r && day10(a.added_at) === dd).length) }));
+      storyDraw.found = w => CH.columns({ width: w, label: 'Papers added per day, by route', unit: 'papers', cats: days.map(dd => ({ label: dd.slice(5), long: dd })), series });
+      const wn = (UPD.routes || {}).watch || 0;
+      add({ id: 'found', kicker: 'What came in', title: 'New papers by route',
+        lead: `${num(A.length)} papers entered the corpus after the baseline; ${num(wn)} of them came through the watch (${CH.pctText(wn, A.length) || '0%'}).`,
+        count: xofy(wn, A.length, 'through the watch'), info: inf(M.updates),
+        body: CH.hbars(routes.map(r => ({ label: H.pretty(r), value: UPD.routes[r], of: A.length, tone: ROUTE_TONE[r] || 'mut' })).sort((a, b) => b.value - a.value), { label: 'Papers added, by route', max: A.length, unit: 'papers' })
+          + (days.length ? CH.slot('found', 'Papers added per day, by route') + CH.legend(series.map(s => ({ label: s.label, tone: s.tone, n: s.values.reduce((a, b) => a + b, 0) }))) : '')
+          + `<p class="ch-cap">The payload gives each addition its route and day, not its cycle, so the columns are per day.</p>` });
+    }
+
+    /* 3. screened and included per snapshot */
+    const gs = G.filter(g => g.identified != null);
+    if (G.length) {
+      const lab = g => day10(g.recorded_at) || g.snapshot_id;
+      const scr = gs.filter(g => g.screened != null).map(g => ({ label: lab(g), value: g.screened, of: g.identified, tone: 'acc' }));
+      const inc = gs.filter(g => g.screened != null && g.included != null).map(g => ({ label: lab(g), value: g.included, of: g.screened, tone: 'inc' }));
+      const last = G[G.length - 1];
+      add({ id: 'screened', kicker: 'The yield', title: 'Screened and included per snapshot',
+        lead: `${num(G.length)} ${G.length === 1 ? 'snapshot' : 'snapshots'}; the latest holds ${num(last.included_count)} included works${last.identified != null ? ` of ${num(last.identified)} records identified` : ''}.`,
+        count: `${num(G.length)} snapshots`, info: inf(M.growth),
+        body: (scr.length ? `<p class="ch-sub">Screened, of the records identified</p>` + CH.hbars(scr, { label: 'Records screened, of those identified, per snapshot', unit: 'records' }) : '')
+          + (inc.length ? `<p class="ch-sub">Included, of the records screened</p>` + CH.hbars(inc, { label: 'Records included, of those screened, per snapshot', unit: 'records' }) : '')
+          + CH.hbars(G.map(g => ({ label: lab(g), value: g.included_count, tone: 'inc' })), { label: 'Included works per snapshot', unit: 'works' }) });
+    }
+
+    /* 4. what changed since the last snapshot */
+    if (O || A.length) {
+      const recent = A.slice().sort((a, b) => String(b.added_at || '').localeCompare(String(a.added_at || ''))).slice(0, 5);
+      add({ id: 'since', kicker: 'Lately', title: 'What changed since the last snapshot',
+        lead: O ? `${num(O.new_works)} ${O.new_works === 1 ? 'work is' : 'works are'} new since ${O.since_snapshot || 'the start'}; ${xofy(O.included_at_title_abstract, O.new_works, 'were included at title and abstract')}.`
+          : `${num(A.length)} works were added after the baseline${B ? ` (${num(B.included_count)} included at ${B.snapshot_id})` : ''}.`,
+        count: O ? `${num(O.new_works)} new works` : `${num(A.length)} added`, info: inf(M.updates),
+        body: (O && O.new_works > 0 ? CH.hbars([{ label: 'New works', value: O.new_works, tone: 'mut' }, { label: 'Included at title and abstract', value: O.included_at_title_abstract, of: O.new_works, tone: 'inc' }], { label: 'New works and those included at title and abstract', unit: 'works' }) : '')
+          + (recent.length ? `<p class="ch-sub">The latest additions</p><ul class="ch-list">${recent.map(a => `<li>${esc(a.title)} <span class="meta">${esc(H.pretty(a.route))}${a.added_at ? ', ' + esc(day10(a.added_at)) : ''}</span></li>`).join('')}</ul>` : '') });
+    }
+
+    /* 5. the heartbeat */
+    const hd = HB.days || [];
+    if (hd.length) {
+      const fams = FAMS.filter(f => (HB.family_totals || {})[f] > 0);
+      const busy = hd.reduce((b, x) => x.total > b.total ? x : b, hd[0]);
+      const series = fams.map((f, i) => ({ key: f, label: famLabel(f), tone: TONES[i % TONES.length], values: hd.map(x => x.families[f] || 0) }));
+      storyDraw.beat = w => CH.columns({ width: w, label: 'Events per day, by family', unit: 'events', cats: hd.map(x => ({ label: x.day.slice(5), long: x.day })), series });
+      add({ id: 'beat', kicker: 'Activity', title: 'Heartbeat',
+        lead: `${num(HB.total)} events were recorded over ${num(hd.length)} ${hd.length === 1 ? 'day' : 'days'}; the busiest day, ${busy.day}, had ${num(busy.total)}.`,
+        count: `${num(HB.total)} events`, info: inf(M.heartbeat),
+        body: CH.slot('beat', 'Events per day, by family') + CH.legend(series.map(s => ({ label: s.label, tone: s.tone, n: s.values.reduce((a, b) => a + b, 0) }))) });
+    }
+
+    /* 6. the feed, if present */
+    const ST = FEED.status || {}, RX = FEED.reactions || {}, rd = RIV.days || [];
+    if (RIV.total > 0 || FEED.total_ranked > 0 || (RX.total || 0) > 0) {
+      const series = [{ key: 'shown', label: 'Ranked and shown', tone: 'acc', values: rd.map(x => x.shown) }, { key: 'rest', label: 'Not shown', tone: 'mut', values: rd.map(x => x.count - x.shown) }];
+      storyDraw.feed = w => CH.columns({ width: w, label: 'Feed entries per day', unit: 'entries', cats: rd.map(x => ({ label: x.day.slice(5), long: x.day })), series });
+      const cats = (RX.by_category || []).map(c => ({ label: c.category || 'uncategorised', value: c.reacted, of: RX.entries, tone: 'acc' }));
+      add({ id: 'feed', kicker: 'The feed', title: 'Feed',
+        lead: `${num(RIV.total)} feed entries came in over ${num(rd.length)} ${rd.length === 1 ? 'day' : 'days'}; ${xofy(FEED.total_shown, FEED.total_ranked, 'of the latest ranking are shown')}.`,
+        count: `${num(RX.total || 0)} reactions`, info: inf(M.feed_river),
+        body: (rd.length ? CH.slot('feed', 'Feed entries per day') + CH.legend(series.map(s => ({ label: s.label, tone: s.tone, n: s.values.reduce((a, b) => a + b, 0) }))) : '')
+          + (cats.length ? `<p class="ch-sub">Reactions by category</p>` + CH.hbars(cats, { label: 'Reacted entries, by category', unit: 'entries' }) : '')
+          + (ST.rankings != null ? `<p class="ch-cap">${num(ST.fetches || 0)} fetches and ${num(ST.rankings)} rankings are recorded.</p>` : '') });
+    }
+    return chs;
+  }
+  function story() {
+    const CH = window.HUB_CH;
+    storyDraw = {};
+    const chs = storyChapters(), draw = {};
+    chs.forEach(c => { if (storyDraw[c.id]) draw[c.id] = storyDraw[c.id]; }); storyDraw = draw;
+    const quiet = !(UPD.watch.sources || []).some(s => s.last_cycle);
+    const lead = `${CH.num(chs.length)} chapters${quiet ? '; no watch cycle has run yet' : ''}.`;
+    return { info: panel('How the review stays current: the watch cycles, what each brought in, the screening per snapshot and the activity behind it.', 'Whole-pass figures: no scope applies here.', M.updates), lead: esc(lead),
+      body: `<div id="lv-story" class="lv-story"><p class="meta">Whole-pass figures: no scope applies here.</p>` + CH.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CH.chapter).join('') + '</div>' };
+  }
+
   /* ---------------- render ---------------- */
   function render() {
-    const V = ({ feed, updates, river, horizon, beat })[st.tab]();
+    if (storyView) { storyView.destroy(); storyView = null; }
+    const V = ({ story, feed, updates, river, horizon, beat })[st.tab]();
     main.innerHTML = `<section style="padding:20px 0 0">
       ${H.header({ kicker: `Living review · ${H.term('protocol')}`, title: 'Living review', level: 1, infoHtml: V.info })}
       <p class="lead lv-lead">${V.lead}</p></section>
       <div class="lv-tabs"><div class="seg" role="tablist" aria-label="View">${TABS.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-pressed="${k === st.tab}">${l}</button>`).join('')}</div></div>
       <div id="lvBody">${V.body}</div>`;
-    main.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => go({ tab: b.dataset.tab === 'feed' ? null : b.dataset.tab, day: null, fam: null, route: null }));
+    main.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => go({ tab: b.dataset.tab === 'story' ? null : b.dataset.tab, day: null, fam: null, route: null }));
     main.querySelectorAll('[data-fam]').forEach(b => b.onclick = () => go({ fam: b.dataset.fam === 'all' ? null : b.dataset.fam }));
     if (V.draw) V.draw();
+    if (st.tab === 'story') { const el = main.querySelector('#lv-story'); if (el) storyView = window.HUB_CH.mount(el, { tip: H.tip, draw: storyDraw }); }
     main.querySelectorAll('.bar').forEach(g => {
       const pick = () => go({ day: g.dataset.day });
       g.onclick = pick; g.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } };

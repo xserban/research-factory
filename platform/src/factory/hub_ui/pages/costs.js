@@ -1,5 +1,6 @@
 /* Costs & runs page. Payload: shell, costs (services/hub_costs.py). Every number comes from the payload.
-   Tabs: Costs (run costs, budgets, events per model) and Runs (the files under ops/). Hash: tab, run, view, kind. */
+   Tabs: The story (default: chapters from the HUB_CH kit), Costs (run costs, budgets, events per model) and Runs (the files under ops/).
+   Hash: tab, run, view, kind (a hash with view, kind or run and no tab opens Costs, as before). Whole pass: this page has no scope. */
 HUB.load(['shell', 'costs']).then(d => {
   const H = HUB.init(d.shell);
   const C = d.costs || {};
@@ -43,6 +44,7 @@ HUB.load(['shell', 'costs']).then(d => {
 .co-files li{margin:1px 0;overflow-wrap:anywhere}
 .co-gauge{height:10px;background:var(--raised);border-radius:5px;overflow:hidden}.co-gauge i{display:block;height:100%;background:var(--acc)}
 .co-gauge.full i{background:var(--exc)}
+.co-story .ch-sub{margin:14px 0 4px;font:500 var(--t-s) var(--f-ui);color:var(--mut)}
 .co-empty{color:var(--dim);font:400 var(--t-m) var(--f-ui);padding:30px 8px;text-align:center}
 .co-sel{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}
 @media (max-width:760px){.co-row{grid-template-columns:minmax(0,1fr) 70px}.co-row .tr{grid-column:1/-1;order:3}}`;
@@ -59,16 +61,16 @@ HUB.load(['shell', 'costs']).then(d => {
   const kpi = (v, l, info) => `<div class="co-kpi"><b>${v}</b><span>${esc(l)}${info ? ' ' + H.info(info) : ''}</span></div>`;
   const hist = d => d.slice(5);
 
-  const TABS = [['costs', 'Costs'], ['runs', 'Runs']];
-  const st = { tab: 'costs', view: 'stage', kind: 'input', run: null, sort: 'cost', dir: -1, allRuns: false, folder: 'all', link: 'all' };
+  const TABS = [['story', 'The story'], ['costs', 'Costs'], ['runs', 'Runs']];
+  const st = { tab: 'story', view: 'stage', kind: 'input', run: null, sort: 'cost', dir: -1, allRuns: false, folder: 'all', link: 'all' };
   const readHash = () => {
     const p = H.hash.get();
-    st.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : 'costs';
+    st.tab = TABS.some(t => t[0] === p.get('tab')) ? p.get('tab') : (p.get('view') || p.get('kind') || p.get('run') ? 'costs' : 'story');
     st.view = p.get('view') === 'model' ? 'model' : 'stage';
     st.kind = ['input', 'output', 'cache_read', 'cache_write'].includes(p.get('kind')) ? p.get('kind') : 'input';
     st.run = p.get('run') || null;
   };
-  const writeHash = () => H.hash.set({ tab: st.tab === 'costs' ? null : st.tab, view: st.view === 'stage' ? null : st.view, kind: st.kind === 'input' ? null : st.kind, run: st.run });
+  const writeHash = () => H.hash.set({ tab: st.tab === 'story' ? null : st.tab, view: st.view === 'stage' ? null : st.view, kind: st.kind === 'input' ? null : st.kind, run: st.run });
 
   /* ---------- stacked area: reported cost per day, by stage or model ---------- */
   function areaChart() {
@@ -212,13 +214,117 @@ HUB.load(['shell', 'costs']).then(d => {
       `<p class="meta">${HUB.served ? 'A file opens as plain text.' : 'Files open only when the hub is served.'} ${H.info('Files open through a read-only route restricted to the ops/ folder of the project (no links out of it, size capped). The folder is not part of the published project, so this page is not meant to be copied or published as is.')}</p></section>`;
   }
 
+  /* ---------- the story tab (HUB_CH kit): runs over time, cost and tokens per miner, model and pass, the dearest runs, cost per included paper ----------
+     Whole pass: this page has no scope bar. Missing from the payload (not added here): tokens in total per run or group (only per unit),
+     the pass of a run (the stage is the nearest), the cost over time of a single miner, the outcome of the work a run bought. */
+  let storyView = null, storyDraw = {};
+  const TONES = ['acc', 'inc', 'l-core', 'l-benchmark', 'l-applied', 'l-adjacent', 'exc', 'l-background'];
+  /* Bars from zero for money: same markup and classes as the kit's hbars, which prints whole numbers only. */
+  function mbars(rows, label, f) {
+    const CH = window.HUB_CH, ax = v => '$' + String(+(+v).toPrecision(3));
+    const sc = CH.niceScale(Math.max(0, ...rows.map(r => Math.max(r.of || 0, r.value))), 5);
+    const grid = sc.ticks.map(v => `<i style="left:${CH.clampPct(v, sc.max)}%"></i>`).join('');
+    const axis = sc.ticks.map(v => `<span style="left:${CH.clampPct(v, sc.max)}%">${esc(ax(v))}</span>`).join('');
+    const body = rows.map((r, i) => {
+      const txt = f(r.value) + (r.of > 0 ? ` of ${f(r.of)} · ${CH.pctText(r.value, r.of)}` : '');
+      return `<div class="ch-hb-row" style="--i:${i};--r:${i + 1}"><div class="ch-hb-lab">${esc(r.label)}</div><div class="ch-hb-track">`
+        + (r.of > 0 ? `<span class="ch-hb-of" style="width:${CH.clampPct(r.of, sc.max)}%"></span>` : '')
+        + `<span class="ch-mark ch-grow ch-hb-bar" style="width:${CH.clampPct(r.value, sc.max)}%;--c:${CH.tone(r.tone || 'acc')}" tabindex="0" role="img" aria-label="${esc(r.label + ': ' + txt)}" data-tip="${esc(r.tip || r.label + ': ' + txt)}"></span></div>`
+        + `<div class="ch-hb-val"><b>${esc(f(r.value))}</b>${r.of > 0 ? `<span> of ${esc(f(r.of))} · ${esc(CH.pctText(r.value, r.of))}</span>` : ''}${r.note ? `<span class="ch-hb-note">${esc(r.note)}</span>` : ''}</div></div>`;
+    }).join('');
+    return `<figure class="ch-plot ch-hbars" data-reveal role="group" aria-label="${esc(label)}"><div class="ch-hb-body"><div class="ch-hb-grid" style="grid-row:1 / span ${Math.max(1, rows.length)}" aria-hidden="true">${grid}</div>${body}<div class="ch-hb-axis" style="grid-row:${rows.length + 1}" aria-hidden="true">${axis}</div></div></figure>`;
+  }
+  /* The groups gathered by one key: reported cost, runs, units and the unit-weighted mean of each token kind. */
+  function gather(keyFn) {
+    const m = new Map();
+    GROUPS.forEach(g => {
+      const k = keyFn(g); if (!k) return;
+      const e = m.get(k) || { key: k, cost: null, runs: 0, units: 0, tok: {} };
+      if (g.cost != null) e.cost = (e.cost || 0) + g.cost;
+      e.runs += g.runs; e.units += g.units;
+      KINDS.forEach(([kd]) => { const v = g.per_unit && g.per_unit[kd]; if (v != null && g.units > 0) { const t = e.tok[kd] || { s: 0, u: 0 }; t.s += v * g.units; t.u += g.units; e.tok[kd] = t; } });
+      m.set(k, e);
+    });
+    return [...m.values()];
+  }
+  function storyChapters() {
+    const CH = window.HUB_CH, num = CH.num, chs = [], add = c => { c.n = chs.length + 1; chs.push(c); };
+    const inf = h => h ? H.info(esc(h), 'About this chapter') : '';
+    const total = S.cost, hasTotal = total != null && total > 0;
+
+    /* 1. runs over time */
+    if (RUNS.length) {
+      const days = [...new Set(RUNS.map(r => r.day))].sort(), stages = [...new Set(RUNS.map(r => r.stage))].sort();
+      const per = d => RUNS.filter(r => r.day === d).length;
+      const busy = days.reduce((b, d) => per(d) > per(b) ? d : b, days[0]);
+      const series = stages.map((sg, i) => ({ key: sg, label: sg, tone: TONES[i % TONES.length], values: days.map(d => RUNS.filter(r => r.day === d && r.stage === sg).length) }));
+      storyDraw.runs = w => CH.columns({ width: w, label: 'Runs per day, by stage', unit: 'runs', cats: days.map(d => ({ label: hist(d), long: d })), series });
+      add({ id: 'runs', kicker: 'When', title: 'Runs over time',
+        lead: `${num(RUNS.length)} runs were recorded over ${num(days.length)} ${days.length === 1 ? 'day' : 'days'}; the busiest day, ${busy}, had ${num(per(busy))}.`,
+        count: `${num(RUNS.length)} runs`, info: inf(M.over_time),
+        body: CH.slot('runs', 'Runs per day, by stage') + CH.legend(series.map(s => ({ label: s.label, tone: s.tone, n: s.values.reduce((a, b) => a + b, 0) }))) });
+    }
+
+    /* 2-4. cost and tokens per miner, per model, per pass */
+    const entity = (id, kicker, title, rows, what) => {
+      const priced = rows.filter(e => e.cost != null && e.cost > 0).sort((a, b) => b.cost - a.cost);
+      if (!priced.length) return;
+      const top = priced[0], sumC = priced.reduce((a, e) => a + e.cost, 0), of = hasTotal ? total : null;
+      const tokRows = k => rows.filter(e => e.tok[k]).sort((a, b) => b.cost - a.cost || (a.key < b.key ? -1 : 1)).slice(0, 12)
+        .map(e => ({ label: e.key, value: e.tok[k].s / e.tok[k].u, tone: 'l-adjacent', note: `${num(e.units)} units` }));
+      const tin = tokRows('input'), tout = tokRows('output');
+      add({ id, kicker, title,
+        lead: `${top.key} cost the most: ${usd(top.cost)}${of ? ` of ${usd(of)} reported (${CH.pctText(top.cost, of)})` : ''}. ${num(priced.length)} ${what} reported a cost.`,
+        count: `${usd(sumC)} over ${num(priced.length)} ${what}`, info: inf(M.groups),
+        body: mbars(priced.slice(0, 12).map((e, i) => ({ label: e.key, value: e.cost, of, tone: TONES[i % TONES.length], note: `${num(e.runs)} runs` })), `Reported cost, by ${title.toLowerCase()}`, usd)
+          + (tin.length ? `<p class="ch-sub">Input tokens per unit</p>` + CH.hbars(tin, { label: `Input tokens per unit, by ${title.toLowerCase()}`, unit: 'tokens' }) : '')
+          + (tout.length ? `<p class="ch-sub">Output tokens per unit</p>` + CH.hbars(tout, { label: `Output tokens per unit, by ${title.toLowerCase()}`, unit: 'tokens' }) : '')
+          + `<p class="ch-cap">Tokens per unit are the groups' figures averaged by units served; the payload has no token totals.</p>` });
+    };
+    entity('miner', 'Who', 'Miner', gather(g => g.miner), 'miners');
+    entity('model', 'With what', 'Model', gather(g => g.model), 'models');
+    entity('pass', 'Which step', 'Pass', gather(g => g.stage), 'passes');
+
+    /* 5. the dearest runs */
+    const priced = RUNS.filter(r => r.cost != null && r.cost > 0).sort((a, b) => b.cost - a.cost || (a.run_id < b.run_id ? -1 : 1)).slice(0, 10);
+    if (priced.length) {
+      const nm = r => r.stage + ' · ' + r.model + (r.miner ? ' · ' + r.miner : '');
+      add({ id: 'dear', kicker: 'The dearest', title: 'Most expensive runs',
+        lead: `The dearest run, ${priced[0].run_id}, cost ${usd(priced[0].cost)}${hasTotal ? ` of ${usd(total)} reported (${CH.pctText(priced[0].cost, total)})` : ''}.`,
+        count: `top ${num(priced.length)} of ${num(RUNS.length)} runs`, info: inf(M.summary),
+        body: mbars(priced.map(r => ({ label: r.run_id, value: r.cost, of: hasTotal ? total : null, tone: 'exc', note: `${nm(r)} · ${r.day}`, tip: `${r.run_id}: ${usd(r.cost)} (${nm(r)}, ${r.day})` })), 'Reported cost of the most expensive runs', usd) });
+    }
+
+    /* 6. cost per included paper */
+    const inc = (d.shell.prisma || {}).included;
+    if (hasTotal && typeof inc === 'number' && inc > 0) {
+      const byStage = gather(g => g.stage).filter(e => e.cost > 0).sort((a, b) => b.cost - a.cost);
+      add({ id: 'paper', kicker: 'Per paper', title: 'Cost per included paper',
+        lead: `${usd(total)} reported over ${num(inc)} included papers is ${usd(total / inc)} for each.`,
+        count: `${num(inc)} included papers`, info: inf(M.summary),
+        body: mbars([{ label: 'All runs', value: total / inc, tone: 'acc' }, ...byStage.map((e, i) => ({ label: e.key, value: e.cost / inc, tone: TONES[(i + 1) % TONES.length] }))].slice(0, 12), 'Reported cost per included paper, by pass', usd)
+          + `<p class="ch-cap">Reported cost of every run divided by the papers included; it is not the cost of finding one paper.</p>` });
+    }
+    return chs;
+  }
+  function storyTab() {
+    const CH = window.HUB_CH;
+    storyDraw = {};
+    const chs = storyChapters();
+    if (!chs.length) return `<div id="co-story" class="co-story"><p class="meta">No run has reported a cost or been recorded yet, so there is no story to tell. Whole-pass figures: no scope applies here.</p></div>`;
+    const draw = {}; chs.forEach(c => { if (storyDraw[c.id]) draw[c.id] = storyDraw[c.id]; }); storyDraw = draw;
+    return `<div id="co-story" class="co-story"><p class="meta">${CH.num(chs.length)} chapters, from the runs to the cost per included paper. Whole-pass figures: no scope applies here. Money is shown as the payload reports it.</p>`
+      + CH.nav(chs.map(c => ({ id: c.id, n: c.n, label: c.kicker }))) + chs.map(CH.chapter).join('') + '</div>';
+  }
   /* ---------- render ---------- */
   function render() {
     const lead = S.runs ? `${fmt(S.runs)} runs served ${fmt(S.units)} units for ${usd(S.cost)} reported.` : 'No headless run is recorded yet.';
     const tabs = '<div class="seg" role="tablist" aria-label="Costs and runs">' + TABS.map(([k, l]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${st.tab === k}" aria-pressed="${st.tab === k}">${l}</button>`).join('') + '</div>';
     main.innerHTML = H.header({ title: 'Costs & runs', sub: 'What the work cost and which runs produced it.', level: 1, infoHtml: (M.tab_cost ? M.tab_cost + '<br><br>' : '') + panel('The headless runs of the project, their reported cost, and the files they left.', '', M.summary) }) +
-      `<p class="lead co-lead">${esc(lead)}</p><div class="co-tabs">${tabs}</div>` + (st.tab === 'costs' ? costsTab() : runsTab());
+      `<p class="lead co-lead">${esc(lead)}</p><div class="co-tabs">${tabs}</div>` + (st.tab === 'story' ? storyTab() : st.tab === 'costs' ? costsTab() : runsTab());
     wire();
+    if (storyView) { storyView.destroy(); storyView = null; }
+    if (st.tab === 'story') { const el = main.querySelector('#co-story'); if (el) storyView = window.HUB_CH.mount(el, { tip: H.tip, draw: storyDraw }); }
     if (st.run) { const el = document.getElementById('run-' + st.run); if (el) el.scrollIntoView({ block: 'center' }); }
   }
   function wire() {
