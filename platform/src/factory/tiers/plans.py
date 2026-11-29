@@ -162,8 +162,9 @@ def _brief() -> TierPlan:
                 _stage(
                     "extract",
                     skill=s,
-                    caps={"passes": 1, "max_fields": 6},
-                    note="a template schema; pass A, then pass B opened for the 1% dual sample",
+                    caps={"passes": 1, "max_fields": 6, "max_rows_per_work": 8},
+                    note="a template schema, at most 8 rows a work (the headline results); pass A, "
+                    "then pass B opened for the 1% dual sample",
                     second_pass=True,
                 ),
                 _stage("understand", skipped=True),

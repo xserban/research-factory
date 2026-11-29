@@ -1023,6 +1023,18 @@ def _prompt(
             f"{SCREEN_BATCH} records is {SCREEN_BATCH} units. If a stage serves no batch because "
             "of a `blocked` reason, report it verbatim and go on to the next stage.\n\n"
         )
+    if stage in ("extract", "extract-b"):
+        from factory.services.tier_caps import EXTRACT_ROW_CAP, tier_cap
+
+        rows = tier_cap(project, EXTRACT_ROW_CAP)
+        if rows is not None:
+            extra += (
+                f"Row cap for this tier: at most {rows} live rows a work; the platform rejects "
+                "rows past it (`tier-cap-reached`). Choose the headline results: the work's own "
+                "main method against its strongest baseline on its main benchmarks, from the "
+                "main results table first; leave out ablations, per-class breakdowns and "
+                "repeated settings. A correction that supersedes a row is not a new row.\n\n"
+            )
     if spec.skill == "rf-intuition":
         extra = (
             "Proposing background concepts (`concept_propose`, `concept_link`) is out of scope "

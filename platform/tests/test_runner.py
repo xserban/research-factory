@@ -780,3 +780,16 @@ def test_runner_started_omits_exploratory_when_false() -> None:
     assert RunnerStarted.model_validate(plain).exploratory is False
     marked = RunnerStarted.model_validate({**fields, "exploratory": True}).model_dump(mode="json")
     assert marked["exploratory"] is True
+
+
+def test_the_extract_prompt_names_the_cap(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory.services import tier_caps
+
+    monkeypatch.setattr(tier_caps, "tier_cap", lambda _p, which: 8)
+    _, _, prompt = runner.build_command(project, "extract", 3)
+    assert "at most 8 live rows a work" in prompt and "main results table" in prompt
+    monkeypatch.setattr(tier_caps, "tier_cap", lambda _p, which: None)
+    _, _, plain = runner.build_command(project, "extract", 3)
+    assert "Row cap" not in plain

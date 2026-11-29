@@ -26,8 +26,12 @@ SCREEN_CAP: Final = ("screen", "max_screened")
 ACQUIRE_CAP: Final = ("acquire", "max_included")
 """(stage, cap key): the works full-text fetch may take on."""
 
-ENFORCED_CAPS: Final = frozenset({SCREEN_CAP, ACQUIRE_CAP})
-"""The (stage, key) caps the platform refuses past (the two above). Every other cap of a plan is
+EXTRACT_ROW_CAP: Final = ("extract", "max_rows_per_work")
+"""(stage, cap key): the live evidence rows one work may hold in one pass (shakedown la-brief-8:
+uncapped, the extractor copied whole results tables, 11 to over 184 rows a work)."""
+
+ENFORCED_CAPS: Final = frozenset({SCREEN_CAP, ACQUIRE_CAP, EXTRACT_ROW_CAP})
+"""The (stage, key) caps the platform refuses past (the three above). Every other cap of a plan is
 advisory: the stage's skill tells the agent to stay within it and nothing checks (finding I4)."""
 
 CapEnforcement = Literal["enforced", "advisory"]
