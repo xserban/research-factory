@@ -372,7 +372,7 @@ def test_full_text_is_screened_by_its_own_run_between_acquire_and_extract(
     ]
     assert decisions
     assert {e.actor.session for e in decisions} == scripted.sessions[runs["screen-ft"]]
-    assert scripted.automatic_calls == [20]  # once, bounded by the plan's `acquire.max_included`
+    assert scripted.automatic_calls == [30]  # once, bounded by the plan's `acquire.max_included`
     order = [e.payload["stage_id"] for e in _events(project) if e.type == "conductor.step_started"]
     assert (
         order.index("acquire") + 1

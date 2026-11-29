@@ -46,7 +46,7 @@ from factory.model.conductor import (
     PauseReason,
     StepOutcome,
 )
-from factory.model.levels import AutonomyLevel
+from factory.model.levels import AutonomyLevel, Tier
 from factory.modules.contract import PolicyKind
 from factory.services import review_loop, runner
 from factory.services.call_memo import entering
@@ -780,9 +780,11 @@ RANKED_STEP: Final = "screen:title-abstract"
 def rank_before_screening(project: Project) -> None:
     """Rank the title/abstract queue once, as the system, before its first screening run (shakedown
     la-brief-6: unranked, a capped tier screened the first 40 of 13k records in work-id order).
-    Ranked serving and the stopping rule then use it. The embedding ranker runs when its weights
-    are configured (`FACTORY_RANKER_MODEL`), the lexical one otherwise; the ranking records which.
-    A refusal (no seed with a title, nothing to rank) leaves the queue in its existing order."""
+    Ranked serving and the stopping rule then use it. A brief ranks lexically (shakedown
+    la-brief-8: SPECTER2 took 10 of 60 minutes on the CPU and put the same check-set works in the
+    top 40 as TF-IDF); other tiers use the embedding ranker when its weights are configured
+    (`FACTORY_RANKER_MODEL`), the lexical one otherwise. The ranking records which. A refusal (no
+    seed with a title, nothing to rank) leaves the queue in its existing order."""
     import os
 
     from factory.services import ranking
@@ -792,9 +794,10 @@ def rank_before_screening(project: Project) -> None:
 
     if ranking_positions(project):
         return
-    scorer: Embedder | LexicalScorer = (
-        Specter2Embedder() if os.environ.get(MODEL_ENV) else LexicalScorer()
-    )
+    from factory.services.project import project_levels
+
+    embed = os.environ.get(MODEL_ENV) and project_levels(project).tier is not Tier.BRIEF
+    scorer: Embedder | LexicalScorer = Specter2Embedder() if embed else LexicalScorer()
     try:
         ranking.compute_ranking(project, scorer)
     except FactoryValidationError:

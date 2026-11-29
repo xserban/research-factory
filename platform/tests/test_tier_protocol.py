@@ -55,7 +55,7 @@ def test_the_brief_template_is_recorded_as_a_draft(
     spec = current_protocol(project)
     assert spec is not None
     assert [s.name for s in spec.spec.sources] == ["arxiv"]  # la-brief-6: no OpenAlex in a brief
-    assert spec.spec.screening.stop_after_consecutive_excludes == 10
+    assert spec.spec.screening.stop_after_consecutive_excludes == 20
     reviewer = spec.spec.screening.reviewers[0]
     assert (reviewer.actor, reviewer.kind) == ("obd", "human")  # the creator, not the agent
 

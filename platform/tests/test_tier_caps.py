@@ -165,7 +165,7 @@ def test_cap_lines_name_the_enforcement(settings: Settings, clock: FixedClock) -
 
     lines = cap_lines(Tier.BRIEF)
     assert "cap gather sources: 2 (advisory)" in lines
-    assert "cap screen max_screened: 40 (enforced)" in lines
+    assert "cap screen max_screened: 100 (enforced)" in lines
     assert cap_lines(Tier.PILOT) == ()
     project = _tier_project(settings, clock, "brief", "brief")
     assert "cap gather sources: 2 (advisory)" in level_statement(project).lines

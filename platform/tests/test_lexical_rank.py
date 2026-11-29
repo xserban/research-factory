@@ -72,3 +72,27 @@ def test_the_conductor_ranks_once_before_screening(
 def test_a_refused_ranking_leaves_the_queue_unranked(project: Project) -> None:
     conductor.rank_before_screening(project)  # no seeds, nothing to rank: refused, not raised
     assert not ranking_positions(project)
+
+
+def test_a_brief_ranks_lexically_even_with_embedding_weights_configured(
+    project: Project,
+    agent: Actor,
+    human: Actor,
+    mock_sources: SourcesFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shakedown la-brief-8: SPECTER2 took 10 of a brief's 60 minutes for the same top-40 recall."""
+    from types import SimpleNamespace
+
+    from factory.model.levels import Tier
+    from factory.services import project as project_module
+    from factory.services.ranking import latest_ranking
+
+    _setup(project, agent, human, mock_sources, dual_sample=0.5, random_works=3)
+    monkeypatch.setenv("FACTORY_RANKER_MODEL", "/nonexistent/weights")
+    monkeypatch.setattr(
+        project_module, "project_levels", lambda _p: SimpleNamespace(tier=Tier.BRIEF)
+    )
+    conductor.rank_before_screening(project)
+    view = latest_ranking(project)
+    assert view is not None and view.model_id == MODEL_ID
