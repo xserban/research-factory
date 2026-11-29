@@ -30,8 +30,7 @@ quick review, not a systematic one.
   researcher's own words as `raw_goal`). The researcher confirms the quoted goal (human gate).
 - Seeds are optional: add the researcher's own list with `seed_add`; never invent one.
 - Record the protocol from the template of `factory brief plan` with `protocol_record`: at most 2
-  sources, one query per source, screening in one pass with the
-  stopping rule, an extraction schema of at most 6 fields. Leave `ready` false unless the
+  sources, one query per source, screening in one pass over every record, an extraction schema of at most 6 fields. Leave `ready` false unless the
   researcher asks; no PRESS review and no protocol gate bind in a brief.
 
 ### 2. Gather
@@ -42,7 +41,8 @@ quick review, not a systematic one.
 ### 3. Screen
 
 - `ranking_compute`, then `screen_next` with `pass_label` `A` and `screen_record` in ranked order
-  with a verbatim quote per decision (`rf-screen` has the rules). Screen at most 40 records and stop earlier when the stopping rule of the protocol stops serving. One pass: no
+  with a verbatim quote per decision (`rf-screen` has the rules). Screen every record the queue serves (a brief has no screening cap or stopping rule; a tier
+  cap, where a plan sets one, is refused by the platform). One pass: no
   pass B in a brief.
 
 ### 4. Acquire

@@ -290,17 +290,26 @@ def _targets(
     limit: int,
 ) -> list[str]:
     """The works this call processes. Explicit ids are validated against `limit` beforehand and
-    returned sorted; the default selection is capped at `limit`. A revisit rotates: works are
-    ordered by their last attempt, oldest first (never attempted first), then by id, so repeated
-    calls reach the whole corpus (plan FL, ruling 3)."""
+    returned sorted; the default selection is capped at `limit`, in ranking order when the project
+    has a ranking (ranked works first, by position, then the rest by id), else by id (shakedown
+    la-brief-9: with every record screened, an id-ordered cut read the alphabetically first 30
+    includes). A revisit rotates: works are ordered by their last attempt, oldest first (never
+    attempted first), then by id, so repeated calls reach the whole corpus (plan FL, ruling 3)."""
     if work_ids is not None:
         return sorted(set(work_ids))
     if revisit:
         last = _last_attempts(project)
         chosen = sorted(promoted, key=lambda w: (last.get(w, ""), w))
     else:
+        from factory.services.ranked_queue import ranking_positions
+
+        positions = ranking_positions(project)
+        unranked = len(positions) + 1
         excluded = _documented_works(project) | _attempted_works(project)
-        chosen = sorted(w for w in promoted if w not in excluded)
+        chosen = sorted(
+            (w for w in promoted if w not in excluded),
+            key=lambda w: (positions.get(w, unranked), w),
+        )
     return chosen[:limit]
 
 

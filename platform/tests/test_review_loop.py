@@ -56,6 +56,7 @@ class Runs:
     def __init__(self) -> None:
         self.stages: list[str] = []
         self.prefaces: list[str | None] = []
+        self.caps: list[int] = []
         self.ids = itertools.count(1)
 
     def start(
@@ -63,6 +64,7 @@ class Runs:
     ) -> str:
         self.stages.append(stage)
         self.prefaces.append(preface)
+        self.caps.append(unit_cap)
         return project.ids.new("rnr")
 
 

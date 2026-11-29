@@ -777,6 +777,15 @@ def _plan_blob(project: Project, plan: PlanLike, steps: Sequence[str]) -> str:
 RANKED_STEP: Final = "screen:title-abstract"
 
 
+def _screen_units(project: Project) -> int | None:
+    """The tier's records per title/abstract screening run (`screen` cap `units_per_run`), within
+    the runner's unit cap; None when the plan sets none."""
+    from factory.services.tier_caps import SCREEN_RUN_CAP, tier_cap
+
+    units = tier_cap(project, SCREEN_RUN_CAP)
+    return None if units is None else max(1, min(units, runner.MAX_UNIT_CAP))
+
+
 def rank_before_screening(project: Project) -> None:
     """Rank the title/abstract queue once, as the system, before its first screening run (shakedown
     la-brief-6: unranked, a capped tier screened the first 40 of 13k records in work-id order).
@@ -1109,6 +1118,8 @@ def _advance(
         assert decision.step is not None and decision.stage_id is not None and decision.role
         stage = _stage_of(decision.stage_id, decision.role)
         cap = _unit_cap(meta)
+        if decision.role == "proposer" and decision.stage_id == RANKED_STEP:
+            cap = _screen_units(project) or cap
         if decision.role == "auditor":
             draw_platform_audits(project, decision.stage_id)
         if decision.role == "proposer" and decision.stage_id == RANKED_STEP:

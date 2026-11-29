@@ -100,10 +100,11 @@ _BRIEF_PROTOCOL = ProtocolTemplate(
     sources=("arxiv",),
     queries_per_source=1,
     passes=1,
-    # 20 (a ranked batch of 20 with no include) with a ceiling of 100, in place of a flat 40
-    # (shakedown la-brief-8: the top 40 by seed similarity were 55% includes, and the cap, not
-    # the yield, ended screening while check-set works sat at ranks 100-960).
-    stop_after_consecutive_excludes=20,
+    # No stopping rule: a brief screens every record at title and abstract (shakedown la-brief-9:
+    # the include rate stayed near 50% to rank 100, so no yield rule fired and a fixed ceiling
+    # decided coverage; check-set works sat at ranks 203-1,406). Ranking then only orders the
+    # includes for acquire.
+    stop_after_consecutive_excludes=None,
     pack="ml-benchmark",
     pack_version=1,
     fields=_BRIEF_FIELDS,
@@ -153,8 +154,8 @@ def _brief() -> TierPlan:
                 _stage(
                     "screen",
                     skill=s,
-                    caps={"passes": 1, "max_screened": 100},
-                    note="one pass in ranked order until 20 consecutive excludes, at most 100",
+                    caps={"passes": 1, "units_per_run": 100},
+                    note="one pass over every record, 100 records a run",
                 ),
                 _stage(
                     "acquire",
@@ -182,7 +183,8 @@ def _brief() -> TierPlan:
             ),
             _full_text(s, caps={"passes": 1}, note="one pass over the acquired works"),
         ),
-        limits=Limits(max_papers=30, max_minutes=60, max_runs=30),
+        # 3 hours and 60 runs: screening every record (about 1,800 at 3 s each) takes most of it
+        limits=Limits(max_papers=30, max_minutes=180, max_runs=60),
         protocol_template=_BRIEF_PROTOCOL,
         report_template=ReportTemplate(
             sections=("question", "search", "screening", "included", "evidence", "quotes", "level"),
