@@ -38,6 +38,13 @@ Pass `project`, `role` (`proposer`), `model` (your model id) and the bare skill 
    - Queries: one `keyword` query on **every** source the template names (up to its queries per
      source), each covering every family or concept the goal names; a source without a query, or
      a query that leaves a concept out, is a blocking finding.
+   - Date window: when the goal names a start (a year, or a month), put it on each arXiv query as
+     `filters: {"listed_since": "YYYY-MM-01"}` (the first day of the start). The window is a
+     restriction of the review: say in the protocol's rationale why the goal sets it, as the goal
+     states it. With no start in the goal, set no filter.
+   - Include only what the goal asks about. When the goal compares methods or primitives, a paper
+     that only applies an existing one to a task without changing or analysing it is excluded,
+     unless the goal asks for applications.
    - At brief and deep the protocol is recorded ready (screening needs it). In a revision, call
      `protocol_from_template` again with the corrected criteria and queries, a `reason` naming
      the finding ids it answers, and `effects` (`loosened`, `tightened` or `clarified`) for each

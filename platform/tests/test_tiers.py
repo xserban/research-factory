@@ -172,7 +172,7 @@ def test_the_template_refuses_queries_that_break_its_cap() -> None:
     template = plan_for(Tier.BRIEF).protocol_template
     assert template is not None
     two = tuple(
-        PlannedQuery(source="openalex", kind=QueryKind.KEYWORD, text=t) for t in ("a b", "c d")
+        PlannedQuery(source="arxiv", kind=QueryKind.KEYWORD, text=t) for t in ("a b", "c d")
     )
     with pytest.raises(ValueError, match="at most 1 query per source"):
         template.instantiate("q", criteria=_criteria(), queries=two, reviewer="obd")

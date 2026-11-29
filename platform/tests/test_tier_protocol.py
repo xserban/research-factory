@@ -50,13 +50,11 @@ def test_the_brief_template_is_recorded_as_a_draft(
 ) -> None:
     project = _project(settings, clock)
     _question(project, agent)
-    result = tier_protocol.record_from_template(
-        project, agent, _criteria(), [_q("openalex"), _q("arxiv")]
-    )
+    result = tier_protocol.record_from_template(project, agent, _criteria(), [_q("arxiv")])
     assert result.created and result.status.value == "ready"  # no person makes it ready (R-16)
     spec = current_protocol(project)
     assert spec is not None
-    assert [s.name for s in spec.spec.sources] == ["openalex", "arxiv"]
+    assert [s.name for s in spec.spec.sources] == ["arxiv"]  # la-brief-6: no OpenAlex in a brief
     assert spec.spec.screening.stop_after_consecutive_excludes == 10
     reviewer = spec.spec.screening.reviewers[0]
     assert (reviewer.actor, reviewer.kind) == ("obd", "human")  # the creator, not the agent
@@ -64,7 +62,7 @@ def test_the_brief_template_is_recorded_as_a_draft(
 
 @pytest.mark.parametrize(
     "queries",
-    [[_q("openalex"), _q("openalex", "second")], [_q("pubmed")]],
+    [[_q("arxiv"), _q("arxiv", "second")], [_q("pubmed")], [_q("openalex")]],
 )
 def test_queries_the_template_does_not_allow_are_refused(
     settings: Settings, clock: FixedClock, agent: Actor, queries: list[PlannedQuery]
@@ -81,7 +79,7 @@ def test_no_question_or_no_template_is_refused(
 ) -> None:
     project = _project(settings, clock)
     with pytest.raises(FactoryValidationError, match="question first"):
-        tier_protocol.record_from_template(project, agent, _criteria(), [_q("openalex")])
+        tier_protocol.record_from_template(project, agent, _criteria(), [_q("arxiv")])
 
 
 def test_a_revision_of_a_ready_brief_protocol_is_an_amendment(
@@ -93,15 +91,15 @@ def test_a_revision_of_a_ready_brief_protocol_is_an_amendment(
     _question(project, agent)
     first = tier_protocol.record_from_template(project, agent, _criteria(), [_q("arxiv")])
     assert first.status is ProtocolStatus.READY  # a brief runs without a person: R-16
-    both = [_q("openalex"), _q("arxiv")]
+    both = [_q("arxiv", "linear attention vision mamba rwkv test-time training")]
     with pytest.raises(FactoryValidationError, match="amendment"):
         tier_protocol.record_from_template(project, agent, _criteria(), both)
     amended = tier_protocol.record_from_template(
-        project, agent, _criteria(), both, reason="R1.F1: add the OpenAlex query"
+        project, agent, _criteria(), both, reason="R1.F1: widen the arXiv query"
     )
     assert amended.created and amended.status is ProtocolStatus.READY
     current = current_protocol(project)
-    assert current is not None and [q.source for q in current.spec.queries] == ["openalex", "arxiv"]
+    assert current is not None and "test-time training" in current.spec.queries[0].text
     criteria = _criteria()
     criteria[0] = criteria[0].model_copy(update={"rule": "names a sub-quadratic mixer on images"})
     with pytest.raises(FactoryValidationError, match="effects"):
@@ -121,7 +119,7 @@ def test_where_the_protocol_gates_bind_it_stays_a_draft(
     monkeypatch.setattr(conductor, "TIER_UNBOUND_GATES", {})  # as at pilot and systematic
     project = _project(settings, clock)
     _question(project, agent)
-    result = tier_protocol.record_from_template(project, agent, _criteria(), [_q("openalex")])
+    result = tier_protocol.record_from_template(project, agent, _criteria(), [_q("arxiv")])
     assert result.status is ProtocolStatus.DRAFT
 
 
@@ -143,8 +141,9 @@ def test_a_query_the_source_would_refuse_is_refused_at_frame(
 def test_an_openalex_filter_it_does_not_have_is_refused_at_frame(
     settings: Settings, clock: FixedClock, agent: Actor
 ) -> None:
-    """Shakedown la-brief-4: `from_year` on OpenAlex was answered 400 at gather."""
-    project = _project(settings, clock)
+    """Shakedown la-brief-4: `from_year` on OpenAlex was answered 400 at gather. (Deep: a brief
+    no longer searches OpenAlex.)"""
+    project = _project(settings, clock, "deep")
     _question(project, agent)
     bad = PlannedQuery(source="openalex", kind=QueryKind.KEYWORD, text="mamba vision",
                        filters={"from_year": "2024"})  # fmt: skip

@@ -35,6 +35,7 @@ from factory.model.seed import SeedKind
 from factory.model.work import Work
 from factory.services.calibration import stage_population
 from factory.services.context import Project
+from factory.services.lexical_rank import LexicalScorer
 from factory.services.progress import Callback, track
 from factory.services.ranked_queue import ranking_positions as ranking_positions
 from factory.services.ranking_model import BATCH, Embedder
@@ -159,7 +160,7 @@ def max_cosine_scores(
     }
 
 
-def compute_ranking(project: Project, embedder: Embedder) -> RankingComputed:
+def compute_ranking(project: Project, embedder: Embedder | LexicalScorer) -> RankingComputed:
     """Rank the works still to be screened and record `ranking.computed` as the system.
 
     Refused, with nothing written, when there is nothing to rank or no development seed can be
@@ -181,10 +182,19 @@ def compute_ranking(project: Project, embedder: Embedder) -> RankingComputed:
             [ValidationIssue("corpus", f"{len(missing)} works to rank are not in the corpus")]
         )
     candidates = [by_id[work_id] for work_id in ids]
-    with track(
-        project, "ranking", "SPECTER2 embedding", unit="records", total=len(refs) + len(candidates)
-    ) as reporter:
-        scores = max_cosine_scores(embedder, refs, candidates, reporter.update)
+    if isinstance(embedder, LexicalScorer):  # no model: TF-IDF over the texts, in one pass
+        lexical = embedder.scores(
+            [ranking_text(w) for w in refs], [ranking_text(w) for w in candidates]
+        )
+        scores = {
+            w.id: round(score, SCORE_DECIMALS) for w, score in zip(candidates, lexical, strict=True)
+        }
+    else:
+        with track(
+            project, "ranking", "SPECTER2 embedding", unit="records",
+            total=len(refs) + len(candidates),
+        ) as reporter:  # fmt: skip
+            scores = max_cosine_scores(embedder, refs, candidates, reporter.update)
     ordered = order_by_score(scores)
     parameters = RankingParameters(references=tuple(w.id for w in refs), skipped_seeds=skipped)
     with project.writing():

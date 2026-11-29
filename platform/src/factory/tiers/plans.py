@@ -95,7 +95,9 @@ def _uncapped() -> tuple[StagePlan, ...]:
 
 _BRIEF_PROTOCOL = ProtocolTemplate(
     method_profile=MethodProfile.RAPID_REVIEW,
-    sources=("openalex", "arxiv"),
+    # arXiv only (shakedown la-brief-6): OpenAlex keyword search brought 10,990 of 13,719 records,
+    # mostly conference applications, for a brief that screens 40.
+    sources=("arxiv",),
     queries_per_source=1,
     passes=1,
     stop_after_consecutive_excludes=10,

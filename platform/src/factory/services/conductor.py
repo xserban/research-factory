@@ -774,6 +774,33 @@ def _plan_blob(project: Project, plan: PlanLike, steps: Sequence[str]) -> str:
     return project.blobs.put(canonical_json(view))
 
 
+RANKED_STEP: Final = "screen:title-abstract"
+
+
+def rank_before_screening(project: Project) -> None:
+    """Rank the title/abstract queue once, as the system, before its first screening run (shakedown
+    la-brief-6: unranked, a capped tier screened the first 40 of 13k records in work-id order).
+    Ranked serving and the stopping rule then use it. The embedding ranker runs when its weights
+    are configured (`FACTORY_RANKER_MODEL`), the lexical one otherwise; the ranking records which.
+    A refusal (no seed with a title, nothing to rank) leaves the queue in its existing order."""
+    import os
+
+    from factory.services import ranking
+    from factory.services.lexical_rank import LexicalScorer
+    from factory.services.ranked_queue import ranking_positions
+    from factory.services.ranking_model import MODEL_ENV, Embedder, Specter2Embedder
+
+    if ranking_positions(project):
+        return
+    scorer: Embedder | LexicalScorer = (
+        Specter2Embedder() if os.environ.get(MODEL_ENV) else LexicalScorer()
+    )
+    try:
+        ranking.compute_ranking(project, scorer)
+    except FactoryValidationError:
+        return
+
+
 def default_automatic(project: Project, limit: int) -> None:
     """The platform's deterministic steps for the works acquired so far, as the system: resolve,
     fetch (`work_queue.advance`, the same sources and routes as the runner's automatic steps) and
@@ -1081,6 +1108,8 @@ def _advance(
         cap = _unit_cap(meta)
         if decision.role == "auditor":
             draw_platform_audits(project, decision.stage_id)
+        if decision.role == "proposer" and decision.stage_id == RANKED_STEP:
+            rank_before_screening(project)
         queue_before = (
             _queue_pending(pend, project, decision.stage_id)
             if decision.role == "proposer" and decision.stage_id in _QUEUE_UNITS
