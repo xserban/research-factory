@@ -33,7 +33,10 @@ def test_the_brief_caps_rows_per_work() -> None:
 
 
 def test_rows_past_the_cap_are_rejected(
-    project: Project, ext_a: Actor, world: list[str], monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    project: Project,
+    ext_a: Actor,
+    world: list[str],
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
     _capped(monkeypatch, 1)
     batch = extract_next(project, ext_a, PassLabel.A).batch
@@ -47,7 +50,10 @@ def test_rows_past_the_cap_are_rejected(
 
 
 def test_a_correction_at_the_cap_is_accepted(
-    project: Project, ext_a: Actor, world: list[str], monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    project: Project,
+    ext_a: Actor,
+    world: list[str],
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
     _capped(monkeypatch, 1)
     batch = extract_next(project, ext_a, PassLabel.A).batch
@@ -61,7 +67,9 @@ def test_a_correction_at_the_cap_is_accepted(
 
 
 def test_an_uncapped_project_takes_every_row(
-    project: Project, ext_a: Actor, world: list[str]  # noqa: F811
+    project: Project,
+    ext_a: Actor,
+    world: list[str],  # noqa: F811
 ) -> None:
     batch = extract_next(project, ext_a, PassLabel.A).batch
     assert batch is not None
