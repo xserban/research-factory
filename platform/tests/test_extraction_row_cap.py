@@ -1,3 +1,4 @@
+# ruff: noqa: F811  (pytest fixtures imported from extraction_helpers)
 """The per-work row cap of a capped tier (shakedown la-brief-8): uncapped, the brief extractor
 copied whole results tables, 11 to over 184 rows a work. Past the cap a row is rejected with
 `tier-cap-reached`; a correction (a row that supersedes a live one) is not a new row."""
@@ -36,7 +37,7 @@ def test_rows_past_the_cap_are_rejected(
     project: Project,
     ext_a: Actor,
     world: list[str],
-    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _capped(monkeypatch, 1)
     batch = extract_next(project, ext_a, PassLabel.A).batch
@@ -53,7 +54,7 @@ def test_a_correction_at_the_cap_is_accepted(
     project: Project,
     ext_a: Actor,
     world: list[str],
-    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _capped(monkeypatch, 1)
     batch = extract_next(project, ext_a, PassLabel.A).batch
@@ -69,7 +70,7 @@ def test_a_correction_at_the_cap_is_accepted(
 def test_an_uncapped_project_takes_every_row(
     project: Project,
     ext_a: Actor,
-    world: list[str],  # noqa: F811
+    world: list[str],
 ) -> None:
     batch = extract_next(project, ext_a, PassLabel.A).batch
     assert batch is not None
