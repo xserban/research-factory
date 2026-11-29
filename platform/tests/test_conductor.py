@@ -95,6 +95,19 @@ class FakeRunner:
 
 
 @pytest.fixture(autouse=True)
+def _gather_searched(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake runner runs no search; the empty-gather pause is tested on its own."""
+    monkeypatch.setattr(conductor, "_searched_nothing", lambda *_a: False)
+
+
+@pytest.fixture(autouse=True)
+def _frame_gates_bind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests exercise the gate mechanics through the frame step's protocol gates; a brief
+    unbinds them (`TIER_UNBOUND_GATES`, tested in `test_review_loop.py`)."""
+    monkeypatch.setattr(conductor, "TIER_UNBOUND_GATES", {})
+
+
+@pytest.fixture(autouse=True)
 def automatic_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
     """Stands for the platform's deterministic step (`default_automatic`): records the calls."""
     calls: list[tuple[str, int]] = []
@@ -249,8 +262,8 @@ def test_screen_runs_twice_around_acquire_with_its_own_step_keys(
     asked: list[str] = []
 
     def pending(_p: Project, stage: str) -> dict[str, int]:
-        asked.append(stage)
-        return {stage: 1 if stage.startswith("screen") else 0}
+        asked.append(stage)  # one unit for each screen phase until its run has worked it off
+        return {stage: 1 if stage.startswith("screen") and stage not in fake.stages else 0}
 
     for _ in range(12):
         status = conductor.advance(
@@ -497,10 +510,10 @@ def test_roles_are_separate_runs_when_an_agent_closes_the_gate(
 
     monkeypatch.setattr(gates, "effective_policy", policy(PolicyKind.AGENT))
     project = make(settings, clock, "autonomous")
-    conductor.begin_conductor(project, plan("write"))
+    conductor.begin_conductor(project, plan("gather"))  # write has a review loop
     status = drive(project, fake)
     assert status.state == "finished"
-    assert fake.stages == ["write", "conduct-verify", "conduct-audit"]
+    assert fake.stages == ["gather", "conduct-verify", "conduct-audit"]
     assert len({c[2] for c in fake.calls}) == 3
     roles = [e.payload["role"] for e in _events(project, "conductor.step_started")]
     assert roles == ["proposer", "verifier", "auditor"]
@@ -524,9 +537,9 @@ def test_no_role_run_for_a_human_only_gate(
 
     monkeypatch.setattr(gates, "effective_policy", policy(PolicyKind.HUMAN))
     project = make(settings, clock, "autonomous")
-    conductor.begin_conductor(project, plan("write"))
+    conductor.begin_conductor(project, plan("gather"))
     status = drive(project, fake, gate_closed=lambda *_a: False)
-    assert status.state == "waiting" and fake.stages == ["write"]
+    assert status.state == "waiting" and fake.stages == ["gather"]
 
 
 # ------------------------------------------------------------------- the log and the runner
@@ -582,7 +595,9 @@ def test_the_stages_are_declared_without_the_gate_acts() -> None:
         assert re.match(STAGE_KEY_RE, key) and runner.is_stage_key(key)
         if key == "extract-b":  # a work queue of its own: see the second-pass tests
             continue
-        assert spec.model == "claude-sonnet-5-5" and spec.fixed_cap == 1
+        judged = ("frame", "write", "review-frame", "review-write")
+        assert spec.model == (runner.OPUS if key in judged else "claude-sonnet-5-5")
+        assert spec.fixed_cap == 1
         assert all(t.startswith("mcp__factory__") for t in spec.tools)
         assert not [t for t in spec.tools if re.search(r"release|press|amend|confirm|decide", t)]
     for key in ("conduct-verify", "conduct-audit"):
@@ -592,8 +607,15 @@ def test_the_stages_are_declared_without_the_gate_acts() -> None:
             if t.endswith(("_record", "_write", "_propose", "_create", "_run", "_fetch"))
         ]
         assert writes == []
+    for key in ("review-frame", "review-write"):  # a reviewer writes its verdict alone
+        writes = [
+            t
+            for t in runner.STAGES[key].tools
+            if t.endswith(("_record", "_write", "_propose", "_create", "_run", "_fetch", "_reply"))
+        ]
+        assert writes == ["mcp__factory__review_record"]
     assert {runner.STAGES[k].skill for k in ("frame", "gather", "acquire")} == {
-        "rf-frame",
+        "rf-frame-conducted",
         "rf-search-run",
         "rf-acquire",
     }
@@ -821,7 +843,8 @@ def test_the_automatic_step_runs_once_between_acquire_and_full_text(
     conductor.begin_conductor(project, plan_)
     for _ in range(12):
         status = conductor.advance(
-            project, start_run=start, pending=_busy, gate_closed=_open, automatic=automatic,
+            project, start_run=start, gate_closed=_open, automatic=automatic,
+            pending=lambda _p, stage: {stage: 0 if stage in order else 1},
             escalate=lambda *_a: None,
         )  # fmt: skip
         if status.state == "finished":
@@ -913,10 +936,10 @@ def test_the_conductor_draws_the_platform_audit_before_the_auditor_starts(
         lambda _p, stage: drawn.append((stage, len(fake.stages))) or [],
     )
     project = make(settings, clock, "autonomous")
-    conductor.begin_conductor(project, plan("write"))
+    conductor.begin_conductor(project, plan("gather"))
     assert drive(project, fake).state == "finished"
-    assert drawn == [("write", 2)]  # after proposer and verifier, before the auditor run
-    assert fake.stages == ["write", "conduct-verify", "conduct-audit"]
+    assert drawn == [("gather", 2)]  # after proposer and verifier, before the auditor run
+    assert fake.stages == ["gather", "conduct-verify", "conduct-audit"]
 
 
 # ------------------------------------------- a queue step runs again until its queue is empty
@@ -966,11 +989,28 @@ def test_a_queue_step_runs_again_while_units_are_pending_and_progress_is_made(
     assert queue.left == 0
 
 
-def test_a_queue_step_stops_when_a_run_made_no_progress(project: Project, fake: FakeRunner) -> None:
+def test_a_queue_step_that_never_made_progress_pauses_as_blocked(
+    project: Project, fake: FakeRunner
+) -> None:
+    """A first run that works off no unit was refused its work (shakedown la-brief-2: the protocol
+    was not ready); a stopping rule needs screening first, so it is never this case."""
     conductor.begin_conductor(project, plan("screen"))
-    queue = Queue(fake, 70, per_run=0)  # e.g. a stopping rule: units remain, nothing is served
+    queue = Queue(fake, 70, per_run=0)
     status = _run_screen(project, fake, queue)
-    assert status.state == "finished" and fake.stages == ["screen"]
+    assert status.state == "paused" and status.reason == "blocked" and fake.stages == ["screen"]
+
+
+def test_a_queue_step_stops_when_a_later_run_made_no_progress(
+    project: Project, fake: FakeRunner
+) -> None:
+    class Stops(Queue):  # a stopping rule after the first run: units remain, none is served
+        def start_run(self, project: Project, stage: str, *, unit_cap: int) -> str:
+            self.per_run = 30 if self.runs == 0 else 0
+            return super().start_run(project, stage, unit_cap=unit_cap)
+
+    conductor.begin_conductor(project, plan("screen"))
+    status = _run_screen(project, fake, Stops(fake, 70))
+    assert status.state == "finished" and fake.stages == ["screen", "screen"]
 
 
 def test_a_queue_step_stops_at_the_tier_cap(

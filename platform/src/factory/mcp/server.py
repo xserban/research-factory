@@ -1007,6 +1007,128 @@ def build_server(
         return _reply(project, record, rename=spec_path)
 
     @server.tool()
+    def protocol_from_template(
+        project: str,
+        criteria: list[dict[str, JsonValue]],
+        queries: list[dict[str, JsonValue]],
+        role: str,
+        model: str,
+        skill: str,
+        reason: str = "",
+        effects: dict[str, str] | None = None,
+    ) -> dict[str, JsonValue]:
+        """Record the protocol of the project's tier from its template: you give the criteria and
+        the planned queries, the platform fills sources, screening, extraction schema and snowball
+        plan, enforces the template's sources and queries per source, and names the project's
+        creator as reviewer of record. At brief and deep (run without a person) it is recorded
+        ready so screening can start, and a later call is an amendment: give `reason` (the review
+        finding ids it answers) and `effects`, one of `loosened`, `tightened` or `clarified` per
+        changed criterion id. At other tiers it is recorded as a draft. Gaps are returned."""
+
+        def record() -> JsonValue:
+            from factory.model.protocol import Criterion, CriterionEffect, PlannedQuery
+            from factory.services import tier_protocol
+
+            opened = open_project(settings, project, session=session, clock=clock)
+            actor = make_agent_actor(settings, session, role, model, skill)
+            parsed_criteria = [
+                parse_input(Criterion, c, f"criteria.{i}") for i, c in enumerate(criteria)
+            ]
+            parsed_queries = [
+                parse_input(PlannedQuery, q, f"queries.{i}") for i, q in enumerate(queries)
+            ]
+            try:
+                declared = {k: CriterionEffect(v) for k, v in (effects or {}).items()}
+            except ValueError as exc:
+                raise FactoryValidationError(
+                    [ValidationIssue("effects", "loosened, tightened or clarified")]
+                ) from exc
+            result = tier_protocol.record_from_template(
+                opened, actor, parsed_criteria, parsed_queries, reason=reason, effects=declared
+            )
+            data = result.model_dump(mode="json")
+            data["gaps"] = [
+                {"field": spec_path(gap.field), "reason": gap.reason} for gap in result.gaps
+            ]
+            return _withheld(opened, data)
+
+        return _reply(project, record, rename=spec_path)
+
+    @server.tool()
+    def review_view(project: str) -> dict[str, JsonValue]:
+        """The review loop of the conductor's current step (frame or write): the verdicts so far,
+        each with its numbered findings, the proposer's replies, the round cap and whether the
+        loop has ended. Read-only."""
+
+        def view() -> JsonValue:
+            from factory.services import review_loop
+
+            opened = open_project(settings, project, session=session, clock=clock)
+            return review_loop.review_view(opened).model_dump(mode="json")
+
+        return _reply(project, view, include_work_ids=False)
+
+    @server.tool()
+    def review_record(
+        project: str,
+        verdict: str,
+        summary: str,
+        role: str,
+        model: str,
+        skill: str,
+        findings: list[dict[str, JsonValue]] | None = None,
+    ) -> dict[str, JsonValue]:
+        """Record your verdict on the step's output, once per review run: `accept` (no blocking
+        finding) or `revise` (at least one). Each finding: `severity` (`blocking` or `minor`),
+        `target` (the slot, criterion, query, section or sentence), `text` (what is wrong), and
+        `repeats` (the id of an earlier finding it restates, when it is still open). The platform
+        numbers the round and findings and fingerprints the output. Only the reviewer role of a
+        conducted loop step may call it."""
+
+        def record() -> JsonValue:
+            from factory.model.review_loop import FindingInput
+            from factory.services import review_loop
+
+            opened = open_project(settings, project, session=session, clock=clock)
+            actor = make_agent_actor(settings, session, role, model, skill)
+            if verdict not in ("accept", "revise"):
+                raise FactoryValidationError([ValidationIssue("verdict", "accept or revise")])
+            parsed = [
+                parse_input(FindingInput, f, f"findings.{i}") for i, f in enumerate(findings or [])
+            ]
+            payload = review_loop.record_verdict(
+                opened, actor, "accept" if verdict == "accept" else "revise", parsed, summary
+            )
+            return payload.model_dump(mode="json")
+
+        return _reply(project, record, include_work_ids=False)
+
+    @server.tool()
+    def review_reply(
+        project: str,
+        replies: list[dict[str, JsonValue]],
+        role: str,
+        model: str,
+        skill: str,
+    ) -> dict[str, JsonValue]:
+        """Answer the findings of the last `revise` verdict of your step, after revising the
+        output: one reply per blocking finding (`finding_id`, `action` `addressed` or `declined`,
+        `note` saying what changed or why not). Minor findings may be answered too. Only the
+        proposer of a conducted loop step may call it, once per round."""
+
+        def record() -> JsonValue:
+            from factory.model.review_loop import Reply
+            from factory.services import review_loop
+
+            opened = open_project(settings, project, session=session, clock=clock)
+            actor = make_agent_actor(settings, session, role, model, skill)
+            parsed = [parse_input(Reply, r, f"replies.{i}") for i, r in enumerate(replies)]
+            payload = review_loop.record_reply(opened, actor, parsed)
+            return payload.model_dump(mode="json")
+
+        return _reply(project, record, include_work_ids=False)
+
+    @server.tool()
     def protocol_press_review(
         project: str,
         protocol_id: str,

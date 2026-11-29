@@ -342,6 +342,9 @@ WRITING_IMPORTERS = frozenset(
         # session the drafts it would walk (5941c14).
         "factory.services.briefing",
         "factory.services.trace",
+        # Not an evidence output: the review loop hashes the drafts it reviewed, to tell whether
+        # a revision changed them (plan 2026-11-28-review-loops).
+        "factory.services.review_output",
         "factory.mcp.server",
         "factory.cli.main",
         "factory.cli.render",

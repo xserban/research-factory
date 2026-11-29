@@ -27,6 +27,7 @@ from factory.model.conclusions import ConclusionRegistered, ConclusionRetired
 from factory.model.conductor import (
     ConductorFinished,
     ConductorPaused,
+    ConductorReviewEnded,
     ConductorStarted,
     ConductorStepFinished,
     ConductorStepStarted,
@@ -202,6 +203,11 @@ from factory.model.regions import (
     RegionMemberProposed,
     RegionReviewed,
     RegionSnapshotTaken,
+)
+from factory.model.review_loop import (
+    ReviewReleased,
+    ReviewReplyRecorded,
+    ReviewVerdictRecorded,
 )
 from factory.model.reviews import ReviewDecided, ReviewRequested
 from factory.model.runner import PipelineFinished, PipelineStarted, RunnerFinished, RunnerStarted
@@ -432,6 +438,10 @@ def default_catalog() -> EventCatalog:
     catalog.register(EventType("conductor.step_finished", ConductorStepFinished, 1))
     catalog.register(EventType("conductor.paused", ConductorPaused, 1))
     catalog.register(EventType("conductor.finished", ConductorFinished, 1))
+    catalog.register(EventType("conductor.review_ended", ConductorReviewEnded, 1))
+    catalog.register(EventType("review.verdict_recorded", ReviewVerdictRecorded, 1))
+    catalog.register(EventType("review.reply_recorded", ReviewReplyRecorded, 1))
+    catalog.register(EventType("review.released", ReviewReleased, 1))
     catalog.register(EventType("work.marked_core", WorkMarkedCore, 1))
     catalog.register(EventType("work.unmarked_core", WorkUnmarkedCore, 1))
     catalog.register(EventType("notice.observed", NoticeObserved, 1))

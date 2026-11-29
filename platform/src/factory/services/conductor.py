@@ -38,6 +38,7 @@ from factory.model.base import StrictModel
 from factory.model.conductor import (
     ConductorFinished,
     ConductorPaused,
+    ConductorReviewEnded,
     ConductorRole,
     ConductorStarted,
     ConductorStepFinished,
@@ -45,9 +46,10 @@ from factory.model.conductor import (
     PauseReason,
     StepOutcome,
 )
-from factory.model.levels import AutonomyLevel
+from factory.model.levels import AutonomyLevel, Tier
 from factory.modules.contract import PolicyKind
-from factory.services import runner
+from factory.services import review_loop, runner
+from factory.services.call_memo import entering
 from factory.services.context import Project
 from factory.services.project import project_levels
 
@@ -57,6 +59,7 @@ EVENT_TYPES: Final = (
     "conductor.step_finished",
     "conductor.paused",
     "conductor.finished",
+    "conductor.review_ended",
 )
 
 STEP_STAGE: Final[Mapping[str, str]] = {
@@ -103,6 +106,14 @@ researcher on the command line, outside the step.
 The gates that close in a step. A gate id no policy names is `human` (`presets.preset`), so an
 id listed here that does not exist yet (`protocol.press_confirm`) fails safe: the conductor
 waits."""
+
+TIER_UNBOUND_GATES: Final[Mapping[str, tuple[str, ...]]] = {
+    "brief": ("protocol.ready", "protocol.press_confirm"),
+    "deep": ("protocol.ready", "protocol.press_confirm"),
+}
+"""Step gates that do not bind the conductor at a tier (plan 2026-11-28-review-loops): a brief or
+deep review is exploratory, no protocol gate binds (`rf-brief`), and the frame step's review loop
+stands in for them. The output says the protocol was not confirmed by a human."""
 
 _ROLE_GATES: Final[Mapping[tuple[str, str], tuple[str, ...]]] = {
     ("develop", "drafter"): ("hypotheses.lead_decide",),
@@ -303,13 +314,139 @@ def _more_to_run(project: Project, trail: _Trail, index: int, step: str) -> bool
     return 0 < last.pending < started.pending and not queue_cap_reached(project, step)
 
 
+def _blocked(trail: _Trail, index: int, step: str) -> bool:
+    """Whether a queue step is blocked: its proposer runs are all complete, none of them worked off
+    a unit, and units are still pending. (A run that makes no progress after an earlier one did is
+    a stopping rule, and the step is complete; one that never made any is refused work, as a
+    protocol that is not ready, and must not pass as done.)"""
+    if step not in _QUEUE_UNITS:
+        return False
+    started = {
+        e.payload.get("run_id"): ConductorStepStarted.model_validate(e.payload)
+        for e in trail.payloads("step_started")
+        if e.payload["step"] == index and e.payload["role"] == "proposer"
+    }
+    finished = [
+        ConductorStepFinished.model_validate(e.payload)
+        for e in trail.payloads("step_finished")
+        if e.payload["step"] == index and e.payload["role"] == "proposer"
+    ]
+    runs = [f for f in finished if f.run_id is not None and f.run_id in started]
+    if not runs or any(f.outcome != "complete" for f in runs):
+        return False
+    for f in runs:
+        before = started[f.run_id].pending
+        if before is None or f.pending is None or f.pending < before:
+            return False
+    return (runs[-1].pending or 0) > 0
+
+
+def _searched_nothing(project: Project, trail: _Trail, index: int, step: str) -> bool:
+    """Whether a `gather` step whose proposer has run left no search run of purpose `search` in this
+    conductor run (a seed lookup is a probe): the gather session stopped on a refusal, and an
+    empty corpus must not pass as done."""
+    if stage_of_step(step) != "gather":
+        return False
+    first = trail.started.id
+    events = read_typed(
+        project.paths.events_dir, project.catalog, ("query.registered", "search.run_started")
+    )
+    searches = {
+        str(e.payload["query_id"])
+        for e in events
+        if e.type == "query.registered"
+        and isinstance(spec := e.payload["spec"], dict)
+        and spec.get("purpose") == "search"
+    }
+    return not any(
+        e.type == "search.run_started" and e.id > first and str(e.payload["query_id"]) in searches
+        for e in events
+    )
+
+
 def _effective_closed(project: Project, trail: _Trail) -> set[tuple[int, str]]:
-    """`_closed_roles`, minus the proposer of a queue step that must run again (`_more_to_run`)."""
+    """`_closed_roles`, minus the proposer of a queue step that must run again (`_more_to_run`),
+    and adjusted for the round of a review loop (`_loop_open`)."""
     closed = _closed_roles(trail)
     for index, step in enumerate(trail.meta.steps):
-        if (index, "proposer") in closed and _more_to_run(project, trail, index, step):
+        if (index, "proposer") in closed and (
+            _more_to_run(project, trail, index, step)
+            or _blocked(trail, index, step)
+            or _searched_nothing(project, trail, index, step)
+        ):
             closed.discard((index, "proposer"))
+        if review_loop.is_loop_step(step):
+            closed -= {(index, r) for r in _loop_open(project, trail, index)}
     return closed
+
+
+def _loop_runs(trail: _Trail, index: int) -> list[ConductorStepFinished]:
+    """The complete proposer and verifier runs of a loop step, in order."""
+    return [
+        f
+        for f in (
+            ConductorStepFinished.model_validate(e.payload) for e in trail.payloads("step_finished")
+        )
+        if f.step == index and f.role in ("proposer", "verifier") and f.outcome == "complete"
+    ]
+
+
+def _verdict_missing(project: Project, trail: _Trail, index: int) -> bool:
+    """Whether the latest complete reviewer run of a loop step recorded no verdict."""
+    started = [
+        e.id
+        for e in trail.payloads("step_started")
+        if e.payload["step"] == index and e.payload["role"] == "verifier"
+    ]
+    if not started:
+        return False
+    recorded = review_loop.verdict_events(project, trail.meta.conductor_id, index)
+    return not any(event_id > started[-1] for event_id, _ in recorded)
+
+
+def _loop_open(project: Project, trail: _Trail, index: int) -> set[str]:
+    """The roles of a loop step that are open again: after a reviewer's `revise` the proposer and
+    the reviewer (a new round); after the proposer's revision the reviewer; after a reviewer run
+    that recorded no verdict the reviewer (`_decide` pauses on it unless retried)."""
+    runs = _loop_runs(trail, index)
+    if not any(f.role == "verifier" for f in runs):
+        return set()
+    if runs[-1].role == "proposer":
+        return {"verifier"}
+    if _verdict_missing(project, trail, index):
+        return {"verifier"}
+    recorded = review_loop.verdicts(project, trail.meta.conductor_id, index)
+    if review_loop.loop_end(recorded) is None:
+        return {"proposer", "verifier"}
+    return set()
+
+
+def disputed_step(project: Project) -> tuple[str, int] | None:
+    """The open conductor run's id and the first loop step whose escaped loop holds it
+    (`review-disputed`), if any."""
+    trail = _load(project)
+    if trail is None:
+        return None
+    index = _disputed(project, trail, len(trail.meta.steps) - 1)
+    return None if index is None else (trail.meta.conductor_id, index)
+
+
+def _disputed(project: Project, trail: _Trail, upto: int) -> int | None:
+    """The first loop step up to `upto` whose loop escaped with blocking findings open at a tier
+    that does not continue past it, and that no human has released (`review.released`)."""
+    if trail.meta.tier in review_loop.CONTINUE_TIERS:
+        return None
+    for index, step in enumerate(trail.meta.steps[: upto + 1]):
+        if not review_loop.is_loop_step(step):
+            continue
+        end = review_loop.loop_end(review_loop.verdicts(project, trail.meta.conductor_id, index))
+        if (
+            end is not None
+            and end.outcome == "escaped"
+            and not review_loop.released(project, trail.meta.conductor_id, index)
+        ):
+            return index
+    return None
 
 
 def _open_run(trail: _Trail) -> ConductorStepStarted | None:
@@ -327,7 +464,9 @@ def _open_run(trail: _Trail) -> ConductorStepStarted | None:
 def _policy_kinds(project: Project, stage_id: str) -> dict[str, PolicyKind]:
     from factory.services.gates import effective_policy
 
-    gates = STEP_GATES.get(stage_of_step(stage_id), ())
+    tier = project_levels(project).tier
+    unbound = TIER_UNBOUND_GATES.get("" if tier is None else tier.value, ())
+    gates = [g for g in STEP_GATES.get(stage_of_step(stage_id), ()) if g not in unbound]
     return {g: effective_policy(project, g).kind for g in gates}
 
 
@@ -350,10 +489,11 @@ def roles_of(
         return ("lead", "drafter", "critic")
     first: tuple[ConductorRole, ...] = ("proposer", "second-pass") if second_pass else ("proposer",)
     kinds = _policy_kinds(project, stage_id)
-    if level is not AutonomyLevel.ATTENDED and any(
-        k is not PolicyKind.HUMAN for k in kinds.values()
-    ):
+    agent_gate = any(k is not PolicyKind.HUMAN for k in kinds.values())
+    if level is not AutonomyLevel.ATTENDED and agent_gate:
         return (*first, "verifier", "auditor")
+    if level is not AutonomyLevel.ATTENDED and review_loop.is_loop_step(stage_id):
+        return (*first, "verifier")  # the reviewer of the loop, with no gate to audit
     return first
 
 
@@ -365,7 +505,7 @@ def _stage_of(stage_id: str, role: ConductorRole) -> str:
     if role == "second-pass":
         return SECOND_PASS_STAGE[stage_of_step(stage_id)]
     if role == "verifier":
-        return "conduct-verify"
+        return review_loop.LOOP_STEPS.get(stage_of_step(stage_id), "conduct-verify")
     if role == "auditor":
         return "conduct-audit"
     return STEP_STAGE[stage_id]
@@ -509,6 +649,38 @@ def _decide(
     if waiting_gate is not None:
         return _Decision("wait", index, stage_id, None, "human-gate", waiting_gate,
                          f"gate {waiting_gate} awaits a human")  # fmt: skip
+    if (
+        role == "proposer"
+        and not retry
+        and (_blocked(trail, index, stage_id) or _searched_nothing(project, trail, index, stage_id))
+        and any(
+            e.payload["step"] == index and e.payload["role"] == "proposer"
+            for e in trail.payloads("step_finished")
+        )
+    ):
+        return _Decision(
+            "pause", index, stage_id, role, "blocked",
+            detail=f"the {stage_id} run did no work (no unit worked off, or no search run); see "
+            "its log, fix the cause and advance with retry",
+        )  # fmt: skip
+    disputed = _disputed(project, trail, index)
+    if disputed is not None:
+        return _Decision(
+            "pause", disputed, meta.steps[disputed], None, "review-disputed",
+            detail=f"the review loop of {meta.steps[disputed]} ended with blocking findings "
+            "open; a human releases it with `factory conductor release-review`",
+        )  # fmt: skip
+    if (
+        role == "verifier"
+        and review_loop.is_loop_step(stage_id)
+        and not retry
+        and _verdict_missing(project, trail, index)
+        and any(f.role == "verifier" for f in _loop_runs(trail, index))
+    ):
+        return _Decision(
+            "pause", index, stage_id, role, "review-missing",
+            detail=f"the reviewer of {stage_id} recorded no verdict; advance with retry",
+        )  # fmt: skip
     last = [
         e
         for e in trail.payloads("step_finished")
@@ -602,6 +774,45 @@ def _plan_blob(project: Project, plan: PlanLike, steps: Sequence[str]) -> str:
     return project.blobs.put(canonical_json(view))
 
 
+RANKED_STEP: Final = "screen:title-abstract"
+
+
+def _screen_units(project: Project) -> int | None:
+    """The tier's records per title/abstract screening run (`screen` cap `units_per_run`), within
+    the runner's unit cap; None when the plan sets none."""
+    from factory.services.tier_caps import SCREEN_RUN_CAP, tier_cap
+
+    units = tier_cap(project, SCREEN_RUN_CAP)
+    return None if units is None else max(1, min(units, runner.MAX_UNIT_CAP))
+
+
+def rank_before_screening(project: Project) -> None:
+    """Rank the title/abstract queue once, as the system, before its first screening run (shakedown
+    la-brief-6: unranked, a capped tier screened the first 40 of 13k records in work-id order).
+    Ranked serving and the stopping rule then use it. A brief ranks lexically (shakedown
+    la-brief-8: SPECTER2 took 10 of 60 minutes on the CPU and put the same check-set works in the
+    top 40 as TF-IDF); other tiers use the embedding ranker when its weights are configured
+    (`FACTORY_RANKER_MODEL`), the lexical one otherwise. The ranking records which. A refusal (no
+    seed with a title, nothing to rank) leaves the queue in its existing order."""
+    import os
+
+    from factory.services import ranking
+    from factory.services.lexical_rank import LexicalScorer
+    from factory.services.ranked_queue import ranking_positions
+    from factory.services.ranking_model import MODEL_ENV, Embedder, Specter2Embedder
+
+    if ranking_positions(project):
+        return
+    from factory.services.project import project_levels
+
+    embed = os.environ.get(MODEL_ENV) and project_levels(project).tier is not Tier.BRIEF
+    scorer: Embedder | LexicalScorer = Specter2Embedder() if embed else LexicalScorer()
+    try:
+        ranking.compute_ranking(project, scorer)
+    except FactoryValidationError:
+        return
+
+
 def default_automatic(project: Project, limit: int) -> None:
     """The platform's deterministic steps for the works acquired so far, as the system: resolve,
     fetch (`work_queue.advance`, the same sources and routes as the runner's automatic steps) and
@@ -681,6 +892,64 @@ def begin_conductor(project: Project, plan: PlanLike) -> ConductorRun:
     return ConductorRun(conductor_id, started.tier, started.autonomy_level, started.steps, budget)
 
 
+def _end_review(project: Project, conductor_id: str, step: int, stage_id: str) -> None:
+    """Record `conductor.review_ended` once, when the verdicts so far end the step's loop."""
+    end = review_loop.loop_end(review_loop.verdicts(project, conductor_id, step))
+    if end is None:
+        return
+    ended = read_typed(project.paths.events_dir, project.catalog, ("conductor.review_ended",))
+    if any(
+        e.actor.kind == "system"
+        and e.payload["conductor_id"] == conductor_id
+        and e.payload["step"] == step
+        for e in ended
+    ):
+        return
+    _write(
+        project,
+        "review_ended",
+        ConductorReviewEnded(
+            conductor_id=conductor_id,
+            step=step,
+            stage_id=stage_id,
+            outcome=end.outcome,
+            reason=end.reason,
+            rounds=end.rounds,
+            open_findings=end.open_findings,
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class OpenRoleRun:
+    """The conductor's open role run: what a review act is checked against."""
+
+    conductor_id: str
+    tier: str
+    step: int
+    stage_id: str
+    role: ConductorRole
+    started_event_id: str
+
+
+def open_role_run(project: Project) -> OpenRoleRun | None:
+    """The open role run of the project's open conductor run; None when there is none."""
+    trail = _load(project)
+    if trail is None:
+        return None
+    run = _open_run(trail)
+    if run is None:
+        return None
+    started = next(
+        e.id
+        for e in reversed(trail.payloads("step_started"))
+        if e.payload.get("run_id") == run.run_id
+    )
+    return OpenRoleRun(
+        trail.meta.conductor_id, trail.meta.tier, run.step, run.stage_id, run.role, started
+    )
+
+
 def _write(project: Project, kind: str, payload: StrictModel) -> None:
     with project.writing():
         project.record([project.events.make(f"conductor.{kind}", payload, project.system_actor())])
@@ -694,6 +963,33 @@ def _already_paused(trail: _Trail, d: _Decision) -> bool:
 
 
 def advance(
+    project: Project,
+    *,
+    retry: bool = False,
+    start_run: StartRun | None = None,
+    pending: PendingUnits | None = None,
+    gate_closed: GateClosed | None = None,
+    escalate: Escalate | None = None,
+    automatic: Automatic | None = None,
+    reconcile: Reconcile | None = None,
+) -> ConductorStatus:
+    """`_advance` inside one memo scope (`call_memo`): a step decision reads the pending units
+    several times, and each read re-ran dedup over the corpus (shakedown la-brief-5: 12-19 min
+    per advance on 13k works). An event recorded meanwhile drops the memo, so no read is stale."""
+    with entering():
+        return _advance(
+            project,
+            retry=retry,
+            start_run=start_run,
+            pending=pending,
+            gate_closed=gate_closed,
+            escalate=escalate,
+            automatic=automatic,
+            reconcile=reconcile,
+        )
+
+
+def _advance(
     project: Project,
     *,
     retry: bool = False,
@@ -743,6 +1039,8 @@ def advance(
                     pending=_queue_pending(pend, project, open_run.stage_id) if queue else None,
                 ),
             )
+            if open_run.role == "verifier" and review_loop.is_loop_step(open_run.stage_id):
+                _end_review(project, meta.conductor_id, open_run.step, open_run.stage_id)
             trail = _load(project) or trail
     decision = _decide(project, trail, retry=retry, pending=pend, gate_closed=closer)
     if decision.kind == "complete-empty":
@@ -820,16 +1118,28 @@ def advance(
         assert decision.step is not None and decision.stage_id is not None and decision.role
         stage = _stage_of(decision.stage_id, decision.role)
         cap = _unit_cap(meta)
+        if decision.role == "proposer" and decision.stage_id == RANKED_STEP:
+            cap = _screen_units(project) or cap
         if decision.role == "auditor":
             draw_platform_audits(project, decision.stage_id)
+        if decision.role == "proposer" and decision.stage_id == RANKED_STEP:
+            rank_before_screening(project)
         queue_before = (
             _queue_pending(pend, project, decision.stage_id)
             if decision.role == "proposer" and decision.stage_id in _QUEUE_UNITS
             else None
         )
+        preface = (
+            review_loop.revision_brief(project, meta.conductor_id, decision.step)
+            if decision.role == "proposer" and review_loop.is_loop_step(decision.stage_id)
+            else None
+        )
         token = _STARTING.set((pend, closer))
         try:
-            run_id = start(project, stage, unit_cap=cap)
+            if preface is None:
+                run_id = start(project, stage, unit_cap=cap)
+            else:
+                run_id = start(project, stage, unit_cap=cap, preface=preface)
         except FactoryValidationError as exc:
             decision = _Decision(
                 "pause", decision.step, decision.stage_id, decision.role, "refused",
@@ -892,6 +1202,17 @@ def conductor_status(
     gate_closed: GateClosed | None = None,
 ) -> ConductorStatus:
     """The status of the latest conductor run (read-only): where it is and why it stopped."""
+    with entering():
+        return _status(project, retry=retry, pending=pending, gate_closed=gate_closed)
+
+
+def _status(
+    project: Project,
+    *,
+    retry: bool = False,
+    pending: PendingUnits | None = None,
+    gate_closed: GateClosed | None = None,
+) -> ConductorStatus:
     trail = _load(project)
     if trail is None:
         done = [

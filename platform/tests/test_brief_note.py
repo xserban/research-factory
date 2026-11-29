@@ -142,4 +142,4 @@ def test_the_note_marks_each_cap_enforced_or_advisory(
     project = init_project(settings, "demo", None, session=SESSION, clock=clock, tier="brief")
     text = render_brief_note(brief_note(project))
     assert "- cap gather: sources: 2 (advisory)" in text
-    assert "- cap screen: max_screened: 40 (enforced)" in text
+    assert "- cap screen: units_per_run: 100 (enforced)" in text

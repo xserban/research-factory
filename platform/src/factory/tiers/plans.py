@@ -95,10 +95,16 @@ def _uncapped() -> tuple[StagePlan, ...]:
 
 _BRIEF_PROTOCOL = ProtocolTemplate(
     method_profile=MethodProfile.RAPID_REVIEW,
-    sources=("openalex", "arxiv"),
+    # arXiv only (shakedown la-brief-6): OpenAlex keyword search brought 10,990 of 13,719 records,
+    # mostly conference applications, for a brief that screens 40.
+    sources=("arxiv",),
     queries_per_source=1,
     passes=1,
-    stop_after_consecutive_excludes=10,
+    # No stopping rule: a brief screens every record at title and abstract (shakedown la-brief-9:
+    # the include rate stayed near 50% to rank 100, so no yield rule fired and a fixed ceiling
+    # decided coverage; check-set works sat at ranks 203-1,406). Ranking then only orders the
+    # includes for acquire.
+    stop_after_consecutive_excludes=None,
     pack="ml-benchmark",
     pack_version=1,
     fields=_BRIEF_FIELDS,
@@ -148,20 +154,21 @@ def _brief() -> TierPlan:
                 _stage(
                     "screen",
                     skill=s,
-                    caps={"passes": 1, "max_screened": 40},
-                    note="one pass in ranked order with the stopping rule",
+                    caps={"passes": 1, "units_per_run": 100},
+                    note="one pass over every record, 100 records a run",
                 ),
                 _stage(
                     "acquire",
                     skill=s,
-                    caps={"max_included": 20, "open_access_only": 1},
+                    caps={"max_included": 30, "open_access_only": 1},
                     note="open-access full texts only",
                 ),
                 _stage(
                     "extract",
                     skill=s,
-                    caps={"passes": 1, "max_fields": 6},
-                    note="a template schema; pass A, then pass B opened for the 1% dual sample",
+                    caps={"passes": 1, "max_fields": 6, "max_rows_per_work": 8},
+                    note="a template schema, at most 8 rows a work (the headline results); pass A, "
+                    "then pass B opened for the 1% dual sample",
                     second_pass=True,
                 ),
                 _stage("understand", skipped=True),
@@ -176,7 +183,8 @@ def _brief() -> TierPlan:
             ),
             _full_text(s, caps={"passes": 1}, note="one pass over the acquired works"),
         ),
-        limits=Limits(max_papers=30, max_minutes=60, max_runs=20),
+        # 3 hours and 60 runs: screening every record (about 1,800 at 3 s each) takes most of it
+        limits=Limits(max_papers=30, max_minutes=180, max_runs=60),
         protocol_template=_BRIEF_PROTOCOL,
         report_template=ReportTemplate(
             sections=("question", "search", "screening", "included", "evidence", "quotes", "level"),

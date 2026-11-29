@@ -311,7 +311,15 @@ def _limits_section(project: Project, report: EvidenceReport) -> OutlineSection:
         kind="limits",
         title_ref="limits",
         works=[],
-        supports=["stat:included-works", "stat:not-stated-count"],
+        # screening coverage (shakedown la-brief-8: the reviewer asked the note to say that 40 of
+        # 1,696 records were screened, and the limits offered no stat that holds those numbers)
+        supports=[
+            "stat:included-works",
+            "stat:not-stated-count",
+            "stat:prisma:screened",
+            "stat:prisma:pending",
+            "stat:prisma:included",
+        ],
         conflicts=[],
         notes=notes,
     )

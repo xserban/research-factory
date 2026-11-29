@@ -143,6 +143,7 @@ from factory.services.tasks import (
     session_served_kind,
     task_content,
 )
+from factory.services.tier_caps import EXTRACT_ROW_CAP, cap_refusal, tier_cap
 from factory.services.work_ref import stored_spelling
 
 __all__ = [
@@ -1337,6 +1338,7 @@ def _record(
         used: set[str] = set()
         row_errors: list[ItemError] = []
         accepted_rows: list[_Row] = []
+        row_cap = tier_cap(project, EXTRACT_ROW_CAP) if unit.scope == Scope.EVIDENCE else None
         for index, row in enumerate(rows):
             target = row_targets.get(index)
             issues, verified = _row_issues(pack, schema, row, unit, manifest, corpus)
@@ -1356,6 +1358,16 @@ def _record(
                     issues.append(
                         ValidationIssue(f"fields.{VALUE_FIELD}", options.duplicate_reason)
                     )
+            if (
+                not issues
+                and row_cap is not None
+                and target is None
+                and len(live) - len(used) + sum(a.index not in row_targets for a in accepted_rows)
+                >= row_cap
+            ):
+                issues.append(
+                    cap_refusal(EXTRACT_ROW_CAP, row_cap, "the rows of one work").issues[0]
+                )
             if issues or verified is None:
                 row_errors.append(ItemError(index=index, issues=issues))
                 continue

@@ -187,6 +187,9 @@ def level_statement(project: Project, *, skipped: SkippedSteps | None = None) ->
     if levels.tier is not None:
         validation_label = validation_profile(levels.tier, levels.autonomy_level).label
         lines.extend(_validation_lines(project, levels.tier, levels.autonomy_level))
+    from factory.services.review_loop import review_lines  # it reads the conductor
+
+    lines.extend(review_lines(project))
     reviewed = _person_reviewed(project)
     if not reviewed:
         lines.append("no person has reviewed this output")

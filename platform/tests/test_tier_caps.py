@@ -47,7 +47,7 @@ def test_caps_come_from_the_plan_for_brief_and_deep_only(
     for tier in ("brief", "deep"):
         project = _tier_project(settings, clock, tier, tier)
         plan = PLANS[Tier(tier)]
-        assert tier_cap(project, SCREEN_CAP) == plan.stage("screen").caps["max_screened"]
+        assert tier_cap(project, SCREEN_CAP) == plan.stage("screen").caps.get("max_screened")
         assert tier_cap(project, ACQUIRE_CAP) == plan.stage("acquire").caps["max_included"]
     for tier in ("pilot", "systematic", None):
         project = _tier_project(settings, clock, tier, f"u-{tier or 'legacy'}")
@@ -58,7 +58,7 @@ def test_caps_come_from_the_plan_for_brief_and_deep_only(
 def test_the_level_statement_lists_the_caps(settings: Settings, clock: FixedClock) -> None:
     project = _tier_project(settings, clock, "brief", "stated")
     text = "\n".join(level_statement(project).lines)
-    assert "screen: max screened capped at" in text
+    assert "screen: units per run capped at 100" in text
     assert "acquire: max included capped at" in text
 
 
@@ -80,6 +80,26 @@ def test_screening_refuses_past_the_cap(
     assert issue.reason.startswith("tier-cap-reached")
     assert "1" in issue.reason and "max_screened" in issue.reason
     assert len(list(project.paths.events_dir.rglob("*.jsonl"))) == before
+
+
+def test_a_screened_batch_still_counts_against_the_cap(
+    project: Project,
+    agent: Actor,
+    human: Actor,
+    mock_sources: SourcesFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shakedown la-brief-4: a batch whose task was completed fell out of the served count, so a
+    brief screened 390 records against a cap of 40."""
+    from factory.services.screening import screen_record
+    from tests.screening_helpers import _item
+
+    batch = _batch(project, agent, human, mock_sources)
+    result = screen_record(project, agent, batch.task_id, [_item(r) for r in batch.records])
+    assert result.rejected == []
+    monkeypatch.setattr(screening_module, "tier_cap", lambda _p, _which: SMALL)
+    with pytest.raises(FactoryValidationError, match="tier-cap-reached"):
+        screen_next(project, agent, PassLabel.A)
 
 
 def test_screening_without_a_cap_is_unchanged(
@@ -110,6 +130,29 @@ def test_fetch_stops_at_the_cap(
     assert issue.field == "tier"
     assert issue.reason.startswith("tier-cap-reached")
     assert "max_included" in issue.reason
+
+
+def test_a_capped_fetch_takes_the_best_ranked_works_first(
+    project: Project,
+    agent: Actor,
+    human: Actor,
+    mock_sources: SourcesFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """la-brief-9: with every record screened, an id-ordered cut read the alphabetically first
+    includes; the default selection now follows the ranking."""
+    from factory.services import ranked_queue
+
+    _promoted_corpus(project, agent, human, mock_sources)
+    stubs = routes_for(arxiv_html=always(retrieved(Route.ARXIV_HTML, b"x")))
+    by_id = sorted(_promoted(project))
+    assert len(by_id) >= 2
+    best = by_id[-1]  # last by id, first by rank
+    monkeypatch.setattr(
+        ranked_queue, "ranking_positions", lambda _p: {w: i for i, w in enumerate(reversed(by_id))}
+    )
+    monkeypatch.setattr(fulltext_module, "tier_cap", lambda _p, _which: 1)
+    assert [w.work_id for w in fetch_fulltext(project, routes=stubs, limit=20).works] == [best]
 
 
 def test_fetch_without_a_cap_takes_every_promoted_work(
@@ -145,7 +188,8 @@ def test_cap_lines_name_the_enforcement(settings: Settings, clock: FixedClock) -
 
     lines = cap_lines(Tier.BRIEF)
     assert "cap gather sources: 2 (advisory)" in lines
-    assert "cap screen max_screened: 40 (enforced)" in lines
+    assert "cap screen units_per_run: 100 (enforced)" in lines
+    assert not any("max_screened" in line for line in lines)  # a brief screens every record
     assert cap_lines(Tier.PILOT) == ()
     project = _tier_project(settings, clock, "brief", "brief")
     assert "cap gather sources: 2 (advisory)" in level_statement(project).lines
@@ -161,3 +205,11 @@ def test_the_brief_gather_stage_has_no_snowball_tool_where_the_plan_allows_no_ro
     assert snow not in stage_spec(brief, "gather").tools
     deep = _tier_project(settings, clock, "deep", "deep")
     assert snow in stage_spec(deep, "gather").tools  # the deep plan allows a round
+
+
+def test_a_brief_screening_run_takes_100_records(settings: Settings, clock: FixedClock) -> None:
+    """la-brief-9: a brief screens every record; at the plan's 30 papers a run that is 60 runs."""
+    from factory.services.conductor import _screen_units
+
+    assert _screen_units(_tier_project(settings, clock, "brief", "b100")) == 100
+    assert _screen_units(_tier_project(settings, clock, "pilot", "p100")) is None

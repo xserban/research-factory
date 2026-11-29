@@ -111,6 +111,13 @@ def test_build_command_names_model_tools_skill_and_cap(project: Project) -> None
     assert loaded["mcpServers"]["factory"]["args"] == ["serve"]
 
 
+def test_a_preface_sits_before_the_limit_line(project: Project) -> None:
+    _, _, plain = runner.build_command(project, "screen", 7)
+    _, _, prefaced = runner.build_command(project, "screen", 7, preface="This run is a revision.")
+    assert "This run is a revision." not in plain
+    assert prefaced.index("This run is a revision.") < prefaced.index("Limit: stop after 7")
+
+
 def test_child_is_denied_the_builtin_tools_and_asks_nothing(project: Project) -> None:
     argv, _, _ = runner.build_command(project, "screen")
     start = argv.index("--disallowedTools") + 1
@@ -773,3 +780,16 @@ def test_runner_started_omits_exploratory_when_false() -> None:
     assert RunnerStarted.model_validate(plain).exploratory is False
     marked = RunnerStarted.model_validate({**fields, "exploratory": True}).model_dump(mode="json")
     assert marked["exploratory"] is True
+
+
+def test_the_extract_prompt_names_the_cap(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory.services import tier_caps
+
+    monkeypatch.setattr(tier_caps, "tier_cap", lambda _p, which: 8)
+    _, _, prompt = runner.build_command(project, "extract", 3)
+    assert "at most 8 live rows a work" in prompt and "main results table" in prompt
+    monkeypatch.setattr(tier_caps, "tier_cap", lambda _p, which: None)
+    _, _, plain = runner.build_command(project, "extract", 3)
+    assert "Row cap" not in plain

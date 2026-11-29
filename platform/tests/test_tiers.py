@@ -69,14 +69,14 @@ def test_pilot_and_systematic_have_no_caps_and_skip_nothing(tier: Tier) -> None:
 
 def test_brief_caps_are_the_ruled_ones() -> None:
     plan = plan_for(Tier.BRIEF)
-    assert (plan.limits.max_papers, plan.limits.max_minutes, plan.limits.max_runs) == (30, 60, 20)  # type: ignore[union-attr]
+    assert (plan.limits.max_papers, plan.limits.max_minutes, plan.limits.max_runs) == (30, 180, 60)  # type: ignore[union-attr]
     assert plan.stage("gather").caps == {
         "sources": 2,
         "searches_per_source": 1,
         "snowball_rounds": 0,
     }
-    assert plan.stage("screen").caps["max_screened"] == 40
-    assert plan.stage("acquire").caps["max_included"] == 20
+    assert plan.stage("screen").caps == {"passes": 1, "units_per_run": 100}  # no screening cap
+    assert plan.stage("acquire").caps["max_included"] == 30
     assert plan.stage("extract").caps["max_fields"] == 6
     assert [s.stage_id for s in plan.stages if s.skipped] == ["understand", "develop", "maintain"]
     assert RIGOR_OF_TIER[Tier.BRIEF].value == "exploratory"
@@ -108,7 +108,7 @@ def test_skipped_steps_are_computed_from_the_plan() -> None:
         "develop: skipped",
         "maintain: skipped",
         "gather: no snowball rounds",
-        "screen: max screened capped at 40",
+        "screen: units per run capped at 100",
         "frame: no press reviews",
     ):
         assert expected in steps
@@ -172,7 +172,7 @@ def test_the_template_refuses_queries_that_break_its_cap() -> None:
     template = plan_for(Tier.BRIEF).protocol_template
     assert template is not None
     two = tuple(
-        PlannedQuery(source="openalex", kind=QueryKind.KEYWORD, text=t) for t in ("a b", "c d")
+        PlannedQuery(source="arxiv", kind=QueryKind.KEYWORD, text=t) for t in ("a b", "c d")
     )
     with pytest.raises(ValueError, match="at most 1 query per source"):
         template.instantiate("q", criteria=_criteria(), queries=two, reviewer="obd")
@@ -194,7 +194,7 @@ def test_brief_new_plan_and_status(tmp_path: Path) -> None:
     assert "exploratory" in made.output
     plan = runner.invoke(app, ["brief", "plan", "lin"], env=env)
     assert plan.exit_code == 0, plan.output
-    for line in ("tier brief", "limits: 30 papers, 60 minutes, 20 runs", "rf-brief", "understand"):
+    for line in ("tier brief", "limits: 30 papers, 180 minutes, 60 runs", "rf-brief", "understand"):
         assert line in plan.output
     assert "skipped:" in plan.output and "gather: no snowball rounds" in plan.output
     status = runner.invoke(app, ["brief", "status", "lin"], env=env)

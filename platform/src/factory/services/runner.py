@@ -40,10 +40,12 @@ Invariants:
   writes `spar.role_started` with `runner.started`. After a run ends, the watcher advances a begun
   v2 request to its next role; a failed role stops the chain.
 - The stages `frame`, `gather`, `acquire`, `write`, `understand`, `develop-lead`, `develop-draft`,
-  `develop-critic`, `maintain`, `conduct-verify` and `conduct-audit` (plan
-  tiers-and-autonomy C8) are started only by the conductor (`services/conductor.py`): one unit per
-  run, Sonnet, an allow-list that leaves out the gate acts of the stage (no confirm, release,
-  amend or PRESS review), and the verifier and auditor read only. Their pending unit is the
+  `develop-critic`, `maintain`, `conduct-verify`, `conduct-audit`, `review-frame` and
+  `review-write` (plan tiers-and-autonomy C8; review loops, plan 2026-11-28-review-loops) are
+  started only by the conductor (`services/conductor.py`): one unit per run, Sonnet (Opus for
+  `frame`, `write` and their reviewers), an allow-list that leaves out the gate acts of the stage
+  (no confirm, release, amend or PRESS review), the verifier and auditor read only, and a
+  reviewer writes only its verdict (`review_record`). Their pending unit is the
   conductor's current step. The runner records no human act.
 - Stages: `screen`, `extract`, `appraise`, `contributions`, `intuition` and `mine:<miner id>`; the
   derivation of which apply and the pipeline over them are in `factory.services.pipeline`. The
@@ -380,6 +382,10 @@ _DEVELOP_READ: Final = (
 """The reads the hypothesis engine's skill names for the lead author and the drafter (corpus and
 selection, the finders, the technique views, quote verification). Every one is a
 `project:read` tool: none writes an event or closes a gate."""
+OPUS: Final = "claude-opus-5-5"
+"""The model of the few, short, judged conducted sessions: frame, write and their reviewers."""
+_REVIEW_REPLY: Final = (f"{_P}review_view", f"{_P}review_reply")
+_REVIEW_RECORD: Final = (f"{_P}review_view", f"{_P}review_record")
 _CONDUCT_READ: Final = (
     f"{_P}project_status",
     f"{_P}gate_status",
@@ -388,14 +394,29 @@ _CONDUCT_READ: Final = (
     f"{_P}ledger_view",
     f"{_P}trace",
 )
+_REVIEW_TOOLS: Final = (
+    *_CONDUCT_READ,
+    f"{_P}question_view",
+    f"{_P}seed_list",
+    f"{_P}protocol_view",
+    f"{_P}term_list",
+    f"{_P}draft_list",
+    f"{_P}draft_status",
+    f"{_P}draft_render",
+    f"{_P}chat_verify",
+    *_REVIEW_RECORD,
+)
+"""Both reviewers' tools (`rf-review` names the reads of either step): reads, and the verdict."""
 STAGES.update(
     {
         # Lifecycle stages run by the conductor (`services/conductor.py`, plan tiers-and-autonomy
         # C8). Each allow-list leaves out the gate acts of its stage: a proposer never confirms,
         # releases or reviews what it proposed. Their pending unit is the conductor's current step.
+        # A conducted frame has no researcher to interview: `rf-frame-conducted` records the stated
+        # goal verbatim, fills the question from it and records the tier's protocol template.
         "frame": StageSpec(
-            model="claude-sonnet-5-5",
-            skill="rf-frame",
+            model=OPUS,
+            skill="rf-frame-conducted",
             role="proposer",
             tools=(
                 f"{_P}project_status",
@@ -404,10 +425,12 @@ STAGES.update(
                 f"{_P}seed_add",
                 f"{_P}seed_list",
                 f"{_P}probe_run",
+                f"{_P}protocol_from_template",
                 f"{_P}protocol_record",
                 f"{_P}protocol_view",
                 f"{_P}term_list",
                 f"{_P}vocabulary_propose",
+                *_REVIEW_REPLY,
             ),
             kinds=(),
             unit="frame step",
@@ -455,7 +478,7 @@ STAGES.update(
             fixed_cap=1,
         ),
         "write": StageSpec(
-            model="claude-sonnet-5-5",
+            model=OPUS,
             skill="rf-write",
             role="proposer",
             tools=(
@@ -477,6 +500,7 @@ STAGES.update(
                 f"{_P}draft_list",
                 f"{_P}draft_status",
                 f"{_P}draft_render",
+                *_REVIEW_REPLY,
             ),
             kinds=(),
             unit="write step",
@@ -582,6 +606,26 @@ STAGES.update(
             kinds=(),
             unit="work extracted (pass B)",
         ),
+        # The reviewers of the review loops (plan 2026-11-28-review-loops): read the step's output
+        # and record one verdict; they change nothing else.
+        "review-frame": StageSpec(
+            model=OPUS,
+            skill="rf-review",
+            role="verifier",
+            tools=_REVIEW_TOOLS,
+            kinds=(),
+            unit="review round",
+            fixed_cap=1,
+        ),
+        "review-write": StageSpec(
+            model=OPUS,
+            skill="rf-review",
+            role="verifier",
+            tools=_REVIEW_TOOLS,
+            kinds=(),
+            unit="review round",
+            fixed_cap=1,
+        ),
         "conduct-verify": StageSpec(
             model="claude-sonnet-5-5",
             skill="rf-conductor",
@@ -620,6 +664,8 @@ CONDUCT_STAGES: Final = (
     "extract-b",
     "conduct-verify",
     "conduct-audit",
+    "review-frame",
+    "review-write",
 )
 """The stages the conductor starts; their pending unit is its current step (`conductor.pending`).
 `screen` and `extract` are also conductor steps but keep their own work-queue pending units."""
@@ -922,6 +968,7 @@ def _prompt(
     spec: StageSpec,
     unit_cap: int,
     assignment: RoleAssignment | None = None,
+    preface: str | None = None,
 ) -> str:
     if stage in SPAR2_STAGES:
         return _spar2_prompt(project, stage, spec, unit_cap, assignment)
@@ -945,8 +992,11 @@ def _prompt(
             "You are one role session of a conducted run (`factory conductor`), in a session of "
             f"your own: the role is `{spec.role}`. Nobody answers questions during the run: ask "
             "nothing and wait for nothing. Do only your role; confirm, release or decide no gate "
-            "that a human or another role closes; if a tool refuses, report the refusal "
-            "verbatim and stop.\n\n"
+            "that a human or another role closes. If a tool that writes refuses, report the "
+            "refusal verbatim and stop; if a read refuses, note it and go on without it. When "
+            "`review_view` is in your tools and lists a `revise` verdict for this step, this run "
+            "is a revision: address each blocking finding in the step's output, then answer every "
+            "blocking finding with `review_reply` (`addressed` or `declined`, with a note).\n\n"
         )
     if stage == "screen-ft":
         from factory.services.screening import SCREEN_BATCH  # screening imports much
@@ -973,6 +1023,18 @@ def _prompt(
             f"{SCREEN_BATCH} records is {SCREEN_BATCH} units. If a stage serves no batch because "
             "of a `blocked` reason, report it verbatim and go on to the next stage.\n\n"
         )
+    if stage in ("extract", "extract-b"):
+        from factory.services.tier_caps import EXTRACT_ROW_CAP, tier_cap
+
+        rows = tier_cap(project, EXTRACT_ROW_CAP)
+        if rows is not None:
+            extra += (
+                f"Row cap for this tier: at most {rows} live rows a work; the platform rejects "
+                "rows past it (`tier-cap-reached`). Choose the headline results: the work's own "
+                "main method against its strongest baseline on its main benchmarks, from the "
+                "main results table first; leave out ablations, per-class breakdowns and "
+                "repeated settings. A correction that supersedes a row is not a new row.\n\n"
+            )
     if spec.skill == "rf-intuition":
         extra = (
             "Proposing background concepts (`concept_propose`, `concept_link`) is out of scope "
@@ -985,6 +1047,7 @@ def _prompt(
         f"(you are pass `{label}`).\n\n"
         f"Parameters for every factory call: {parameters}skill `{spec.skill}`.\n\n"
         f"{extra}"
+        f"{'' if preface is None else preface + chr(10) * 2}"
         f"Limit: stop after {unit_cap} units or when the queue is empty, whichever comes first. "
         f"A unit is one {spec.unit}. The server refuses further units with `cap-reached` once "
         "the limit is served: then stop. Use no other tools. Finally print "
@@ -1028,6 +1091,7 @@ def build_command(
     run_id: str | None = None,
     prompt_override: str | None = None,
     assignment: RoleAssignment | None = None,
+    preface: str | None = None,
 ) -> tuple[list[str], dict[str, JsonValue], str]:
     """`(argv, mcp config, prompt)` for one run of `stage`. Pure: starts and writes nothing.
     `prompt_override` is used in place of the built prompt (a resumed run's recorded prompt)."""
@@ -1039,7 +1103,7 @@ def build_command(
     prompt = (
         prompt_override
         if prompt_override is not None
-        else _prompt(project, stage, spec, unit_cap, assignment)
+        else _prompt(project, stage, spec, unit_cap, assignment, preface)
     )
     argv = [
         claude,
@@ -1496,6 +1560,7 @@ def start_run(
     resumes: str | None = None,
     prompt_override: str | None = None,
     assignment: RoleAssignment | None = None,
+    preface: str | None = None,
 ) -> str:
     """Start one run of `stage`; returns its `run_id` once the process is started and recorded.
 
@@ -1508,7 +1573,8 @@ def start_run(
     new run is a new run (the earlier run's events are never edited) that reuses the earlier
     run's recorded prompt, tools and model, and names it in `runner.started`. `unit_cap` then
     defaults to the earlier run's. `prompt_override` replaces the built prompt (and is what a
-    resume passes after reading the blob).
+    resume passes after reading the blob). `preface` is conductor text set before the limit line
+    of the built prompt (a review loop's revision brief, `review_loop.revision_brief`).
 
     A role stage of the agentic spar (`spar2-*`) is started only with its `assignment`, by the
     coordinator (`spar_v2.advance`); the assignment must be the request's next role, and the start
@@ -1587,6 +1653,7 @@ def start_run(
             run_id=run_id,
             prompt_override=prompt_override,
             assignment=assignment,
+            preface=preface,
         )
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "starting").write_text(str(time.time()), encoding="utf-8")

@@ -41,7 +41,12 @@ PauseReason = Literal[
     "trust-pause",
     "human-gate",
     "refused",
+    "review-disputed",
+    "review-missing",
+    "blocked",
 ]
+ReviewOutcome = Literal["accepted", "escaped"]
+ReviewEndReason = Literal["accepted", "max-rounds", "no-progress", "repeat"]
 
 
 class ConductorStarted(StrictModel):
@@ -111,3 +116,17 @@ class ConductorFinished(StrictModel):
     conductor_id: str = Field(pattern=CONDUCTOR_ID_RE)
     steps_done: int = Field(ge=1)
     runs: int = Field(ge=0)
+
+
+class ConductorReviewEnded(StrictModel):
+    """The review loop of a step ended (plan 2026-11-28-review-loops): computed from the
+    `review.*` events of the step, never typed by an agent. `open_findings` are the ids of the
+    blocking findings of the last verdict when the loop escaped; empty when accepted."""
+
+    conductor_id: str = Field(pattern=CONDUCTOR_ID_RE)
+    step: int = Field(ge=0)
+    stage_id: NonBlank
+    outcome: ReviewOutcome
+    reason: ReviewEndReason
+    rounds: int = Field(ge=1)
+    open_findings: tuple[NonBlank, ...] = ()
