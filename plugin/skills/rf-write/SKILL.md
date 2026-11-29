@@ -47,7 +47,11 @@ citation key.
 5. Where the slot lists a disagreement between independent results, state the disagreement; do not
    average it and do not pick one.
 6. Write "the corpus does not support ..." sentences from the limits slot, using its codes and the
-   `stat:` supports it offers.
+   `stat:` supports it offers. The limits always say what was not read: how many records the search
+   found and how many stayed unscreened (`stat:prisma:screened`, `stat:prisma:pending`), and which
+   family, setting or seed the question names has no included work, by name (a `structural`
+   sentence with no number). A reader must be able to tell a gap in the literature from a gap in
+   the screening.
 7. Compare across groups only with supports from one group. A comparison that cites cells of two
    comparability groups is flagged `cross-group`.
 8. Read the result of each call. A rejected sentence names the field and the reason; fix that and
@@ -59,6 +63,15 @@ citation key.
     lists every live sentence of the section, once each.
 11. When the outline has changed, pin the draft to the fresh one with `draft_repin` and pull
     slots again with `draft_next`; the old slot tasks are retired.
+
+## Revision
+
+When the prompt says the run is a revision, the reviewer's findings are the work, even when
+`draft_next` serves no slot: read them with `review_view`, then supersede, add or retract the
+sentences each one names (`draft_write` with `supersedes`, in the section the finding targets, or
+in the limits when the fix is to say what is missing). Answer every blocking finding with
+`review_reply`: `addressed`, with the sentence ids that changed, or `declined`, with the reason (for
+example, the material to fix it is not in the corpus, and the limits now say so).
 
 ## Stopping and human steps
 

@@ -172,7 +172,13 @@ def test_unattached_claims_by_type(project: Project, ww: WWorld) -> None:
 
 def test_limits_section_lists_codes(project: Project, ww: WWorld) -> None:
     limits = section(build_outline(project), "limits")
-    assert limits.supports == ["stat:included-works", "stat:not-stated-count"]
+    assert limits.supports == [
+        "stat:included-works",
+        "stat:not-stated-count",
+        "stat:prisma:screened",
+        "stat:prisma:pending",
+        "stat:prisma:included",
+    ]
     assert limits.notes
     assert all(" " not in n for n in limits.notes)  # fixed codes, never prose
 

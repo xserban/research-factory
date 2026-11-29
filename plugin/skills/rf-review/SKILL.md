@@ -27,7 +27,10 @@ Pass `project`, `role` (`verifier`), `model` (your model id) and the bare skill 
    - Write (`review-write`): `draft_list`, `draft_render`, `claims_digest`, `document_read`. Check
      that each evidence sentence is supported by its cited passage (`chat_verify` for a quote), that
      no number is typed outside the report, that the note answers the question it states, and that
-     what was skipped is said.
+     what was skipped is said. Check coverage against the question, not only support: list the
+     families, settings and seeds the question names, and for each find the sentences that cover
+     it; one with no sentence must be named in the limits. When most included works belong to one
+     family, the limits must say so, because the comparison then rests on a skewed sample.
 3. Findings. Each one: `severity` `blocking` (the output is wrong, unsupported or misses what the
    goal asks) or `minor` (could be better); `target` (the slot, criterion, query, section or
    sentence); `text` (what is wrong and what would fix it, concretely). A finding that restates an
@@ -36,7 +39,8 @@ Pass `project`, `role` (`verifier`), `model` (your model id) and the bare skill 
    Always blocking, whatever else holds: a source the protocol lists with no query on it; a
    family, concept or setting the goal names that a query or sub-question leaves out; a step
    output that does not exist (no draft, no question); an evidence sentence its passage does not
-   support.
+   support; at write, a seed, family or setting the question names that the note neither covers nor
+   names in its limits, and limits that do not say how much of the search was screened.
 4. Verdict with `review_record`: `accept` when no blocking finding is left (minor ones may be
    listed), else `revise`. One short `summary`: what you checked and what holds.
 5. End with a short report: the verdict, the findings by id, and any refusal verbatim.
