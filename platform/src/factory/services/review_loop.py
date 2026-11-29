@@ -246,6 +246,34 @@ class ReviewView(StrictModel):
     """`<outcome>: <reason>` once the loop has ended."""
 
 
+def revision_brief(project: Project, conductor_id: str, step: int) -> str | None:
+    """The prompt text that tells a loop step's proposer it is revising (shakedown la-brief-8): the
+    round, the last verdict's findings with ids and text, and what ends the run. None when the last
+    verdict is not `revise` (a first round, or a loop that ended)."""
+    done = verdicts(project, conductor_id, step)
+    if not done or done[-1].verdict != "revise" or loop_end(done) is not None:
+        return None
+    last = done[-1]
+    lines = [
+        f"This run is a revision: round {last.round + 1} of the review loop of step "
+        f"`{last.stage_id}`. The reviewer's round-{last.round} verdict is `revise`: {last.summary}",
+        "",
+        "Findings (read them in full with `review_view`):",
+    ]
+    lines += [f"- {f.finding_id} [{f.severity}] {f.target}: {f.text}" for f in last.findings]
+    lines += [
+        "",
+        "Change the step's output to address each blocking finding: revise, add or retract what "
+        "the finding names with the step's own tools (for a draft: rewrite, add or retract "
+        "sentences; a section a finding says is missing is added to the outline or written into "
+        "the nearest section). Address the minor findings where it costs little. An empty work "
+        "queue does not end this run: the revision is the work. Then answer every blocking "
+        "finding with `review_reply` (`addressed`, saying what changed, or `declined`, saying "
+        "why), and stop.",
+    ]
+    return "\n".join(lines)
+
+
 def review_view(project: Project) -> ReviewView:
     """The review loop of the conductor's current loop step: its verdicts and replies so far."""
     from factory.services import conductor

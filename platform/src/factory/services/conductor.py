@@ -1115,9 +1115,17 @@ def _advance(
             if decision.role == "proposer" and decision.stage_id in _QUEUE_UNITS
             else None
         )
+        preface = (
+            review_loop.revision_brief(project, meta.conductor_id, decision.step)
+            if decision.role == "proposer" and review_loop.is_loop_step(decision.stage_id)
+            else None
+        )
         token = _STARTING.set((pend, closer))
         try:
-            run_id = start(project, stage, unit_cap=cap)
+            if preface is None:
+                run_id = start(project, stage, unit_cap=cap)
+            else:
+                run_id = start(project, stage, unit_cap=cap, preface=preface)
         except FactoryValidationError as exc:
             decision = _Decision(
                 "pause", decision.step, decision.stage_id, decision.role, "refused",

@@ -55,10 +55,14 @@ class Runs:
 
     def __init__(self) -> None:
         self.stages: list[str] = []
+        self.prefaces: list[str | None] = []
         self.ids = itertools.count(1)
 
-    def start(self, project: Project, stage: str, *, unit_cap: int) -> str:
+    def start(
+        self, project: Project, stage: str, *, unit_cap: int, preface: str | None = None
+    ) -> str:
         self.stages.append(stage)
+        self.prefaces.append(preface)
         return project.ids.new("rnr")
 
 
@@ -224,6 +228,27 @@ def test_revise_runs_the_proposer_again_then_a_new_reviewer(
     assert runs.stages == ["frame", "review-frame", "frame", "review-frame", "gather"]
     view = [v.round for v in review_loop.verdicts(project, status.conductor_id or "", 0)]
     assert view == [1, 2]
+
+
+def test_a_revision_run_is_told_its_findings(
+    settings: Settings, clock: FixedClock, reviewer: Actor
+) -> None:
+    """Shakedown la-brief-8: the write proposer of round 2 never read the verdict and stopped on an
+    empty slot queue; the conductor now states the revision and its findings in the prompt."""
+    project = _make(settings, clock, "brief")
+    runs = Runs()
+    conductor.begin_conductor(project, _plan(Tier.BRIEF, "frame", "gather"))
+    _step(project, runs)
+    _step(project, runs)
+    minor = FindingInput(severity="minor", target="NG01", text="could be sharper")
+    review_loop.record_verdict(project, reviewer, "revise", [_blocking(), minor], "two issues")
+    _step(project, runs)
+    assert runs.prefaces[:2] == [None, None]
+    preface = runs.prefaces[2]
+    assert preface is not None
+    assert "round 2" in preface and "R1.F1" in preface and "R1.F2" in preface
+    assert _blocking().text in preface and "could be sharper" in preface
+    assert "review_reply" in preface and "empty" in preface
 
 
 def test_findings_are_numbered_by_the_platform(

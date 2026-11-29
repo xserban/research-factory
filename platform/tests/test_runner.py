@@ -111,6 +111,13 @@ def test_build_command_names_model_tools_skill_and_cap(project: Project) -> None
     assert loaded["mcpServers"]["factory"]["args"] == ["serve"]
 
 
+def test_a_preface_sits_before_the_limit_line(project: Project) -> None:
+    _, _, plain = runner.build_command(project, "screen", 7)
+    _, _, prefaced = runner.build_command(project, "screen", 7, preface="This run is a revision.")
+    assert "This run is a revision." not in plain
+    assert prefaced.index("This run is a revision.") < prefaced.index("Limit: stop after 7")
+
+
 def test_child_is_denied_the_builtin_tools_and_asks_nothing(project: Project) -> None:
     argv, _, _ = runner.build_command(project, "screen")
     start = argv.index("--disallowedTools") + 1

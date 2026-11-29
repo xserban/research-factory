@@ -968,6 +968,7 @@ def _prompt(
     spec: StageSpec,
     unit_cap: int,
     assignment: RoleAssignment | None = None,
+    preface: str | None = None,
 ) -> str:
     if stage in SPAR2_STAGES:
         return _spar2_prompt(project, stage, spec, unit_cap, assignment)
@@ -1034,6 +1035,7 @@ def _prompt(
         f"(you are pass `{label}`).\n\n"
         f"Parameters for every factory call: {parameters}skill `{spec.skill}`.\n\n"
         f"{extra}"
+        f"{'' if preface is None else preface + chr(10) * 2}"
         f"Limit: stop after {unit_cap} units or when the queue is empty, whichever comes first. "
         f"A unit is one {spec.unit}. The server refuses further units with `cap-reached` once "
         "the limit is served: then stop. Use no other tools. Finally print "
@@ -1077,6 +1079,7 @@ def build_command(
     run_id: str | None = None,
     prompt_override: str | None = None,
     assignment: RoleAssignment | None = None,
+    preface: str | None = None,
 ) -> tuple[list[str], dict[str, JsonValue], str]:
     """`(argv, mcp config, prompt)` for one run of `stage`. Pure: starts and writes nothing.
     `prompt_override` is used in place of the built prompt (a resumed run's recorded prompt)."""
@@ -1088,7 +1091,7 @@ def build_command(
     prompt = (
         prompt_override
         if prompt_override is not None
-        else _prompt(project, stage, spec, unit_cap, assignment)
+        else _prompt(project, stage, spec, unit_cap, assignment, preface)
     )
     argv = [
         claude,
@@ -1545,6 +1548,7 @@ def start_run(
     resumes: str | None = None,
     prompt_override: str | None = None,
     assignment: RoleAssignment | None = None,
+    preface: str | None = None,
 ) -> str:
     """Start one run of `stage`; returns its `run_id` once the process is started and recorded.
 
@@ -1557,7 +1561,8 @@ def start_run(
     new run is a new run (the earlier run's events are never edited) that reuses the earlier
     run's recorded prompt, tools and model, and names it in `runner.started`. `unit_cap` then
     defaults to the earlier run's. `prompt_override` replaces the built prompt (and is what a
-    resume passes after reading the blob).
+    resume passes after reading the blob). `preface` is conductor text set before the limit line
+    of the built prompt (a review loop's revision brief, `review_loop.revision_brief`).
 
     A role stage of the agentic spar (`spar2-*`) is started only with its `assignment`, by the
     coordinator (`spar_v2.advance`); the assignment must be the request's next role, and the start
@@ -1636,6 +1641,7 @@ def start_run(
             run_id=run_id,
             prompt_override=prompt_override,
             assignment=assignment,
+            preface=preface,
         )
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "starting").write_text(str(time.time()), encoding="utf-8")
