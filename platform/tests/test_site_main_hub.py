@@ -91,6 +91,16 @@ def _action_page(project: Project) -> None:
 def test_every_scanned_project_has_its_hub_before_the_first_request(
     served: tuple[int, site_server.MainHub], project: Project, two: Project
 ) -> None:
+    """Classic index.html is rendered lazily on first visit to `/p/<slug>/`, while `/api/projects`
+    always reports `hub_ready=True`."""
+    port, _ = served
+    assert not (site_dir(project) / "index.html").exists()
+    assert not (site_dir(two) / "index.html").exists()
+    listing = json.loads(_get(port, "/api/projects")[2])
+    assert [p["slug"] for p in listing["projects"]] == ["demo", "other"]
+    assert all(p["hub_ready"] for p in listing["projects"])
+    assert _get(port, "/p/demo/")[0] == 200
+    assert _get(port, "/p/other/")[0] == 200
     assert (site_dir(project) / "index.html").is_file()
     assert (site_dir(two) / "index.html").is_file()
 
@@ -292,3 +302,30 @@ def test_a_portal_row_reads_the_funnel_from_the_last_built_overview_and_never_bu
     assert next(r for r in hub.rows() if r.slug == "other").funnel == (50, 40, 7)
     (data / "overview.json").write_text("{not json")
     assert next(r for r in hub.rows() if r.slug == "other").funnel is None
+
+
+def test_main_hub_prepare_all_does_not_start_prewarm_when_not_eager(
+    settings: Settings, clock: FixedClock, two: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FACTORY_HUB_PREWARM", "1")
+    hub = site_server.MainHub(
+        settings.root,
+        lambda: list_projects(settings),
+        lambda slug: open_project(settings, slug, session=SESSION, clock=clock),
+        min_gap=300.0,
+        background=True,
+        eager=False,
+    )
+    try:
+        slugs = hub.prepare_all()
+        assert set(slugs) == {"demo", "other"}
+        demo_slot = hub.slot("demo")
+        other_slot = hub.slot("other")
+        assert demo_slot is not None and other_slot is not None
+        assert demo_slot.ui._worker is None and demo_slot.ui._watcher is None
+        assert other_slot.ui._worker is None and other_slot.ui._watcher is None
+        assert demo_slot.ui._queue == [] and other_slot.ui._queue == []
+        assert demo_slot.ui._build_gate is hub._build_gate
+        assert other_slot.ui._build_gate is hub._build_gate
+    finally:
+        hub.stop()

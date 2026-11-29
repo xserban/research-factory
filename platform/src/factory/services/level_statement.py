@@ -18,12 +18,13 @@ from collections.abc import Callable
 from typing import Literal
 
 from pydantic import JsonValue
+from sqlalchemy import bindparam, text
 
-from factory.events.reader import read_typed
 from factory.model.base import StrictModel
 from factory.model.levels import AutonomyLevel, Tier
 from factory.model.project import RigorMode
 from factory.modules.contract import GateKind
+from factory.services import call_memo
 from factory.services.context import Project
 from factory.services.gate_trust import trust_ledger
 from factory.services.gates import lowered_by_level
@@ -97,13 +98,26 @@ def _validation_lines(project: Project, tier: Tier, level: AutonomyLevel) -> lis
     sample was drawn and labelled and whether a calibration was labelled. Where the profile's
     evidence is missing the line says `unvalidated`."""
     profile = validation_profile(tier, level)
-    passes: dict[str, set[str]] = {"screening": set(), "extraction": set()}
-    seen: Counter[str] = Counter()
-    for event in read_typed(project.paths.events_dir, project.catalog, _VALIDATION_TYPES):
-        seen[event.type] += 1
-        stage = event.type.split(".")[0]
-        if stage in passes and event.payload.get("pass_label") is not None:
-            passes[stage].add(str(event.payload["pass_label"]))
+    project.index.sync()
+    with project.index.connect() as conn:
+        type_rows = conn.execute(
+            text("SELECT type, COUNT(*) FROM events WHERE type IN :types GROUP BY type").bindparams(
+                bindparam("types", expanding=True)
+            ),
+            {"types": list(_VALIDATION_TYPES)},
+        ).all()
+        screen_rows = conn.execute(text("SELECT DISTINCT pass_label FROM decisions")).all()
+        extract_rows = conn.execute(
+            text(
+                "SELECT DISTINCT pass_label FROM extraction_rows "
+                "UNION SELECT DISTINCT pass_label FROM extraction_claims"
+            )
+        ).all()
+    seen: Counter[str] = Counter({str(t): int(c) for t, c in type_rows})
+    passes: dict[str, set[str]] = {
+        "screening": {str(p) for (p,) in screen_rows if p is not None},
+        "extraction": {str(p) for (p,) in extract_rows if p is not None},
+    }
     ran = "; ".join(
         f"{stage} {'+'.join(sorted(labels))}" if labels else f"{stage} none"
         for stage, labels in passes.items()
@@ -140,69 +154,75 @@ def _person_reviewed(project: Project) -> bool:
     }
     types.update(_VALIDATION_TYPES)
     types.add("gate.audit_labelled")
-    return any(
-        e.actor.kind == "human"
-        for e in read_typed(project.paths.events_dir, project.catalog, sorted(types))
-    )
+    project.index.sync()
+    with project.index.connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT 1 FROM events WHERE actor_kind = 'human' AND type IN :types LIMIT 1"
+            ).bindparams(bindparam("types", expanding=True)),
+            {"types": sorted(types)},
+        ).first()
+    return row is not None
 
 
 def level_statement(project: Project, *, skipped: SkippedSteps | None = None) -> LevelStatement:
     """The statement for `project`. `skipped` replaces the tier-plan resolver (tests inject a
     fake); it is called only for a project that declared a tier."""
-    levels = project_levels(project)
-    resolver = skipped if skipped is not None else skipped_steps
-    steps = resolver(levels.tier) if levels.tier is not None else ()
-    closed = _agent_closed(project)
-    confirmed = levels.autonomy_level is AutonomyLevel.ATTENDED and not closed
-    lines: list[str] = []
-    if levels.tier is None:
-        lines.append("tier: not declared (a project that predates tiers)")
-    else:
-        lines.append(f"tier: {levels.tier.value} (rigor mode {levels.rigor_mode.value})")
-    lines.append(f"autonomy level: {levels.autonomy_level.value}")
-    if levels.rigor_mode is RigorMode.EXPLORATORY:
-        lines.append("exploratory: the results are not a systematic review")
-    if steps:
-        lines.append("skipped compared with a systematic review: " + "; ".join(steps))
-    lines.extend(cap_lines(levels.tier))
-    lowered = lowered_by_level(project)
-    if lowered:
-        lines.append("preset lowered by autonomy level: " + ", ".join(lowered))
-    if closed:
-        lines.append(
-            "gates closed by an agent: "
-            + ", ".join(f"{c.gate_id} ({c.closed_by_agent})" for c in closed)
+    with project.index.frozen_sync(), call_memo.entering():
+        levels = project_levels(project)
+        resolver = skipped if skipped is not None else skipped_steps
+        steps = resolver(levels.tier) if levels.tier is not None else ()
+        closed = _agent_closed(project)
+        confirmed = levels.autonomy_level is AutonomyLevel.ATTENDED and not closed
+        lines: list[str] = []
+        if levels.tier is None:
+            lines.append("tier: not declared (a project that predates tiers)")
+        else:
+            lines.append(f"tier: {levels.tier.value} (rigor mode {levels.rigor_mode.value})")
+        lines.append(f"autonomy level: {levels.autonomy_level.value}")
+        if levels.rigor_mode is RigorMode.EXPLORATORY:
+            lines.append("exploratory: the results are not a systematic review")
+        if steps:
+            lines.append("skipped compared with a systematic review: " + "; ".join(steps))
+        lines.extend(cap_lines(levels.tier))
+        lowered = lowered_by_level(project)
+        if lowered:
+            lines.append("preset lowered by autonomy level: " + ", ".join(lowered))
+        if closed:
+            lines.append(
+                "gates closed by an agent: "
+                + ", ".join(f"{c.gate_id} ({c.closed_by_agent})" for c in closed)
+            )
+        overturned = [c for c in closed if c.overturned > 0]
+        if overturned:
+            lines.append(
+                "overturned by a human review: "
+                + ", ".join(f"{c.gate_id} ({c.overturned})" for c in overturned)
+                + "; the act is still active (an overturn writes a label, it does not undo the act)"
+            )
+        reasons = [f"{c.gate_id} ({c.reason})" for c in closed if c.reason]
+        if reasons:
+            lines.append("agent-closed gates not yet audited: " + ", ".join(reasons))
+        validation_label: str | None = None
+        if levels.tier is not None:
+            validation_label = validation_profile(levels.tier, levels.autonomy_level).label
+            lines.extend(_validation_lines(project, levels.tier, levels.autonomy_level))
+        reviewed = _person_reviewed(project)
+        if not reviewed:
+            lines.append("no person has reviewed this output")
+        if not confirmed:
+            lines.append("not human-confirmed: no person has confirmed the acts an agent closed")
+        return LevelStatement(
+            tier=levels.tier,
+            autonomy_level=levels.autonomy_level,
+            rigor_mode=levels.rigor_mode,
+            steps_skipped=steps,
+            agent_closed=closed,
+            human_confirmed=confirmed,
+            person_reviewed=reviewed,
+            validation_label=validation_label,
+            lines=tuple(lines),
         )
-    overturned = [c for c in closed if c.overturned > 0]
-    if overturned:
-        lines.append(
-            "overturned by a human review: "
-            + ", ".join(f"{c.gate_id} ({c.overturned})" for c in overturned)
-            + "; the act is still active (an overturn writes a label, it does not undo the act)"
-        )
-    reasons = [f"{c.gate_id} ({c.reason})" for c in closed if c.reason]
-    if reasons:
-        lines.append("agent-closed gates not yet audited: " + ", ".join(reasons))
-    validation_label: str | None = None
-    if levels.tier is not None:
-        validation_label = validation_profile(levels.tier, levels.autonomy_level).label
-        lines.extend(_validation_lines(project, levels.tier, levels.autonomy_level))
-    reviewed = _person_reviewed(project)
-    if not reviewed:
-        lines.append("no person has reviewed this output")
-    if not confirmed:
-        lines.append("not human-confirmed: no person has confirmed the acts an agent closed")
-    return LevelStatement(
-        tier=levels.tier,
-        autonomy_level=levels.autonomy_level,
-        rigor_mode=levels.rigor_mode,
-        steps_skipped=steps,
-        agent_closed=closed,
-        human_confirmed=confirmed,
-        person_reviewed=reviewed,
-        validation_label=validation_label,
-        lines=tuple(lines),
-    )
 
 
 def render_level_statement(statement: LevelStatement) -> str:

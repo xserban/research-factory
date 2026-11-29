@@ -15,14 +15,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import text
+
+from factory.clock import parse_ts
 from factory.errors import FactoryError
-from factory.events.reader import read_all
 from factory.services.call_memo import entering
 from factory.services.context import Project
 from factory.services.dedup import list_merges, merged_after_screening
 from factory.services.flow_skipped import _archived_pages, run_gaps, skipped_records
 from factory.services.prisma import search_report
-from factory.services.search import list_works
 from factory.services.site_flow import _embed
 from factory.services.site_search_page import DATA_MARKER, PAGE
 from factory.services.site_widgets import FUTURE_CSS
@@ -80,20 +81,31 @@ def _queries(project: Project) -> list[dict[str, Any]]:
 
 def _revert_times(project: Project) -> dict[str, str]:
     """The time of the first `dedup.reverted` event of each merge (the one the projection applies),
-    read from the log because the projection keeps the reason but not the time."""
+    read from the events table because the projection keeps the reason but not the time."""
+    project.index.sync()
+    with project.index.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT json_extract(refs, '$[0]'), ts FROM events "
+                "WHERE type = 'dedup.reverted' ORDER BY id"
+            )
+        ).all()
     times: dict[str, str] = {}
-    for event in read_all(project.paths.events_dir, project.catalog):
-        if event.type == "dedup.reverted":
-            merge_id = event.payload.get("merge_id")
-            if isinstance(merge_id, str):
-                times.setdefault(merge_id, event.ts.strftime("%Y-%m-%d %H:%M"))
+    for merge_id, ts in rows:
+        if isinstance(merge_id, str) and merge_id:
+            times.setdefault(merge_id, parse_ts(str(ts)).strftime("%Y-%m-%d %H:%M"))
     return times
 
 
 def _merges(project: Project) -> list[dict[str, Any]]:
     """Every merge, active and reverted, with the titles of its primary and absorbed works."""
     reverted_at = _revert_times(project)
-    titles = {w.id: w.title for w in list_works(project)}
+    project.index.sync()
+    with project.index.connect() as conn:
+        title_rows = conn.execute(
+            text("SELECT work_id, json_extract(data, '$.title') FROM works")
+        ).all()
+    titles = {str(wid): str(title or "") for wid, title in title_rows}
     rows: list[dict[str, Any]] = []
     for m in list_merges(project):
         rows.append(

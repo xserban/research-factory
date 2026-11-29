@@ -45,7 +45,7 @@ from sqlalchemy import text
 
 from factory.errors import FactoryValidationError, ValidationIssue
 from factory.events.envelope import Actor
-from factory.events.reader import read_all
+from factory.events.reader import read_typed
 from factory.extraction.numbers import normalise_for, normalise_text
 from factory.index.extraction import WHOLE_ROW
 from factory.model.base import StrictModel
@@ -1077,7 +1077,11 @@ def _refuse_shared(
     models: dict[PassLabel, set[str]] = {label: set() for label in PassLabel}
     apart = calibration_sessions_of(project, scope)
     apart_tasks = calibration_task_ids(project, scope)
-    for event in read_all(project.paths.events_dir, project.catalog):
+    for event in read_typed(
+        project.paths.events_dir,
+        project.catalog,
+        ("extraction.pass_joined", "extraction.recorded"),
+    ):
         if event.type == "extraction.pass_joined":
             payload = ExtractionPassJoined.model_validate(event.payload)
             if scope_of_pack(payload.pack) != scope or payload.session in apart:

@@ -6,6 +6,10 @@
 
 from __future__ import annotations
 
+import json
+import os
+import select
+import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -117,3 +121,55 @@ def hub_build_cmd(
     typer.echo(f"out: {out}")
     if report.errors:
         raise typer.Exit(1)
+
+
+@hub_app.command("worker", hidden=True)
+def hub_worker_cmd(
+    ctx: typer.Context,
+    slug: Annotated[str, typer.Argument(help="Project slug.")],
+    out: Annotated[Path, typer.Option("--out", help="Directory to write built payloads into.")],
+    idle: Annotated[
+        float, typer.Option("--idle", help="Exit after this many idle seconds (0 waits for EOF).")
+    ] = 10.0,
+) -> None:
+    """Warm payload worker: reads JSON-line requests from stdin and writes status lines."""
+    from factory.cli.main import _reporting_errors, _resolve_project, _state
+
+    state = _state(ctx)
+    state.project = slug
+    with _reporting_errors():
+        project = _resolve_project(state)
+    worker = hub_build.WarmBuilder(project)
+    while True:
+        if os.name != "nt" and idle > 0:
+            try:
+                sys.stdin.fileno()
+            except (OSError, ValueError, AttributeError):
+                pass
+            else:
+                ready, _, _ = select.select([sys.stdin], [], [], idle)
+                if not ready:
+                    break
+        line = sys.stdin.readline()
+        if line == "":
+            break
+        if not line.strip():
+            continue
+        req = json.loads(line)
+        names = req.get("names") or []
+        target_out = Path(req["out"]) if req.get("out") else out
+        try:
+            report = worker.build_into(names, target_out)
+            reply: dict[str, object] = {
+                "ok": not report.errors,
+                "payloads": list(report.payloads),
+                "errors": report.errors,
+            }
+        except Exception as exc:
+            reply = {
+                "ok": False,
+                "payloads": [],
+                "errors": {"_request": f"{type(exc).__name__}: {exc}"},
+            }
+        sys.stdout.write(json.dumps(reply) + "\n")
+        sys.stdout.flush()

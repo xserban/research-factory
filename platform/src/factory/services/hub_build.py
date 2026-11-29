@@ -20,7 +20,7 @@ import gzip
 import json
 import re
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +28,7 @@ from typing import Any, Final, TypeVar
 
 from sqlalchemy import text as sql_text
 
+from factory.events.reader import cached_reads as event_read_scope
 from factory.services import (
     call_memo,
     citations,
@@ -354,7 +355,7 @@ def facet_shell(project: Project) -> dict[str, Any]:
 
 
 def build_overview(ctx: HubContext) -> dict[str, Any]:
-    return hp.overview_payload(ctx.project, ctx.flow_data)
+    return hp.overview_payload(ctx.project, ctx.flow_data, graph=ctx.graph)
 
 
 def build_flow(ctx: HubContext) -> dict[str, Any]:
@@ -854,6 +855,64 @@ PAYLOAD_INPUTS: dict[str, tuple[str, ...]] = {
         "taxonomy.",
         "vocabulary.",
     ),
+    "platform": (),
+    "protocol": (
+        "protocol.",
+        "question.",
+        "screening.",
+        "calibration.",
+        "press.",
+        "deviation.",
+        "seed.",
+        "project.",
+        "decision.",
+        "fulltext.",
+        "gate.",
+    ),
+    "levels": (
+        "project.",
+        "protocol.",
+        "gate.",
+        "conductor.",
+        "screening.",
+        "extraction.",
+        "calibration.",
+        "audit.",
+        "miner.",
+        "decision.",
+    ),
+    "pipeline": ("*",),
+    "sources": ("*", "-runner.", "-task.", "-feed.", "-watch.", "-xrun.", "-notice."),
+    "method": ("*", *_QUIET),
+    "write": ("*", *_QUIET),
+    "learn": ("*", "-runner.", "-task.", "-watch.", "-xrun.", "-file.", "-notice."),
+    "living": ("*", "-runner.", "-task.", "-xrun.", "-file."),
+    "contradictions": (
+        "contradiction.",
+        "extraction.",
+        "miner.",
+        "mine.",
+        "document.",
+        "search.",
+        "dedup.",
+        "screening.",
+        "protocol.",
+    ),
+    "chat": (
+        "chat.",
+        "sheet.",
+        "answer.",
+        "spar.",
+        "runner.",
+        "extraction.",
+        "miner.",
+        "document.",
+        "search.",
+        "dedup.",
+        "screening.",
+        "protocol.",
+        "work.",
+    ),
 }
 
 
@@ -865,6 +924,8 @@ def reads(name: str, event_type: str) -> bool:
     if name.startswith(hub_mining.GRID_PREFIX):
         name = "mining"
     spec = PAYLOAD_INPUTS.get(name, ("*",))
+    if not spec:
+        return False
     if spec[0] == "*":
         return not any(event_type.startswith(p[1:]) for p in spec[1:])
     return event_type.startswith(spec)
@@ -945,7 +1006,8 @@ def build_static(
     specific = sorted(n for n in (only_set or ()) if n.startswith(hub_mining.GRID_PREFIX))
     if wanted_grids or specific:
         try:
-            grids = ctx.grids
+            with ctx.project.index.frozen_sync(), call_memo.entering(), event_read_scope():
+                grids = ctx.grids
         except Exception as exc:
             report.errors[GRID_FAMILY] = f"{type(exc).__name__}: {exc}"
             grids = {}
@@ -962,7 +1024,7 @@ def build_static(
         started = time.perf_counter()
         try:
             # one reading of each shared derivation per payload, and one index sync
-            with ctx.project.index.frozen_sync(), call_memo.entering():
+            with ctx.project.index.frozen_sync(), call_memo.entering(), event_read_scope():
                 text = dumps(builders[name](ctx))
         except Exception as exc:
             report.errors[name] = f"{type(exc).__name__}: {exc}"
@@ -1009,6 +1071,87 @@ def build_static(
         )
         report.pages.append(spec.id)
     return report
+
+
+class WarmBuilder:
+    """Persistent payload builder that keeps one ``HubContext`` warm across requests until the
+    project's ``last_event_id`` changes."""
+
+    def __init__(self, project: Project) -> None:
+        self._project = project
+        self._ctx: HubContext | None = None
+        self._last_event_id: str | None = None
+
+    def build_into(self, names: Sequence[str], out_dir: Path) -> BuildReport:
+        """Build `names` into `out_dir/data/`, reusing `self._ctx` while the log is unchanged."""
+        self._project.index.sync()
+        current = self._project.index.last_event_id()
+        if self._ctx is None or current != self._last_event_id:
+            self._ctx = HubContext(self._project)
+            self._last_event_id = current
+        ctx = self._ctx
+        unknown = sorted(
+            n
+            for n in names
+            if n not in BUILDERS and n != GRID_FAMILY and not n.startswith(hub_mining.GRID_PREFIX)
+        )
+        if unknown:
+            raise ValueError(
+                f"unknown payload(s): {', '.join(unknown)}; known: {', '.join(BUILDERS)}, "
+                f"{GRID_FAMILY}, {hub_mining.GRID_PREFIX}<miner>"
+            )
+        report = BuildReport()
+        wanted: list[str] = []
+        seen: set[str] = set()
+        want_all_grids = False
+        specific: list[str] = []
+        for n in names:
+            if n == GRID_FAMILY:
+                want_all_grids = True
+            elif n.startswith(hub_mining.GRID_PREFIX):
+                if n not in specific:
+                    specific.append(n)
+            elif n not in seen:
+                seen.add(n)
+                wanted.append(n)
+        builders: dict[str, Callable[[HubContext], dict[str, Any]]] = {
+            n: BUILDERS[n] for n in wanted
+        }
+        if want_all_grids or specific:
+            try:
+                with ctx.project.index.frozen_sync(), call_memo.entering(), event_read_scope():
+                    grids = ctx.grids
+            except Exception as exc:
+                report.errors[GRID_FAMILY] = f"{type(exc).__name__}: {exc}"
+                grids = {}
+            missing_grids = [n for n in specific if n not in grids]
+            if missing_grids and not report.errors:
+                raise ValueError(f"unknown grid payload(s): {', '.join(missing_grids)}")
+            for gname in grids:
+                if want_all_grids or gname in specific:
+                    builders[gname] = _grid_builder(gname)
+                    if gname not in seen:
+                        seen.add(gname)
+                        wanted.append(gname)
+        data_dir = out_dir / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        for name in wanted:
+            started = time.perf_counter()
+            try:
+                with ctx.project.index.frozen_sync(), call_memo.entering(), event_read_scope():
+                    text = dumps(builders[name](ctx))
+            except Exception as exc:
+                report.errors[name] = f"{type(exc).__name__}: {exc}"
+                for stale in (data_dir / f"{name}.json", data_dir / f"{name}.json.gz"):
+                    if stale.is_file():
+                        stale.unlink()
+                        report.removed.append(f"data/{stale.name}")
+                continue
+            _write_payload(data_dir, name, text)
+            report.payloads[name] = PayloadReport(
+                round(time.perf_counter() - started, 2), len(text.encode("utf-8")) + 1
+            )
+        return report
 
 
 def format_report(report: BuildReport) -> list[str]:

@@ -54,7 +54,7 @@ from sqlalchemy import text
 
 from factory.errors import FactoryValidationError, ValidationIssue
 from factory.events.envelope import Actor
-from factory.events.reader import read_all
+from factory.events.reader import read_typed
 from factory.model.base import StrictModel
 from factory.model.protocol import CriterionKind, ScreeningPlan, ScreeningStage
 from factory.model.screening import (
@@ -756,7 +756,7 @@ def _refuse_shared(project: Project, stage: ScreeningStage = TA) -> None:
     ignored counts for nothing, and a malformed or human line in the log is passed over for the
     same reason: a human's session is one row of the projection."""
     joins: dict[PassLabel, set[str]] = {label: set() for label in PassLabel}
-    for event in read_all(project.paths.events_dir, project.catalog):
+    for event in read_typed(project.paths.events_dir, project.catalog, ("screening.pass_joined",)):
         if event.type == "screening.pass_joined":
             try:
                 payload = PassJoined.model_validate(event.payload)

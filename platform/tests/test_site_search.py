@@ -76,3 +76,36 @@ def test_every_reverted_merge_is_counted_with_its_reason_and_time(
     assert sum(c.get("reverted", 0) for c in payload["rule_counts"].values()) == len(reverted)
     assert all(m["reason"] and m["rat"] for m in shown)
     assert all(m["rat"] is None for m in payload["merges"] if m["status"] == "active")
+
+
+def test_merges_and_revert_times_read_from_sql_only(
+    explore_project: Project, fake_sources: SourcesFor, monkeypatch: Any
+) -> None:
+    import factory.events.reader as reader
+    from factory.services import search, site_search
+    from factory.services.dedup_incremental import dedup_new
+
+    def ingest(records: list[dict[str, Any]]) -> list[str]:
+        before = {w.id for w in search.list_works(explore_project)}
+        _ingest(explore_project, fake_sources, [records])
+        return [w.id for w in search.list_works(explore_project) if w.id not in before]
+
+    dedup_new(explore_project, ingest([PUBLISHED, PREPRINT]))
+    dedup_new(explore_project, ingest([OPENALEX_COPY]))
+
+    expected_times = site_search._revert_times(explore_project)
+    expected_merges = site_search._merges(explore_project)
+    assert expected_times
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("should read from SQLite, not raw log or list_works")
+
+    monkeypatch.setattr(reader, "read_all", boom)
+    monkeypatch.setattr(search, "list_works", boom)
+    if hasattr(site_search, "read_all"):
+        monkeypatch.setattr(site_search, "read_all", boom)
+    if hasattr(site_search, "list_works"):
+        monkeypatch.setattr(site_search, "list_works", boom)
+
+    assert site_search._revert_times(explore_project) == expected_times
+    assert site_search._merges(explore_project) == expected_merges

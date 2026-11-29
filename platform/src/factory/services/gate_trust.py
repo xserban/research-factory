@@ -27,6 +27,8 @@ from typing import Literal
 from sqlalchemy import text
 
 from factory.modules.contract import GateKind, PolicyKind
+from factory.services import call_memo
+from factory.services.call_memo import memoised
 from factory.services.context import Project
 from factory.services.gates import gate_acts
 
@@ -91,18 +93,34 @@ def labels_of(project: Project, gate_id: str) -> dict[str, bool | None]:
     return found
 
 
+@memoised
+def _all_agent_gate_labels(project: Project) -> dict[str, bool]:
+    """Latest agent label per `act_event_id` across all gates, read from the log."""
+    from factory.events.reader import read_typed
+
+    found: dict[str, bool] = {}
+    for event in read_typed(project.paths.events_dir, project.catalog, ["gate.audit_labelled"]):
+        if event.actor.kind == "agent":
+            found[str(event.payload.get("act_event_id"))] = bool(event.payload.get("correct"))
+    return found
+
+
 def agent_labels(project: Project, gate_id: str) -> dict[str, bool]:
     """Agent labels at `gate_id` (latest per act), read from the log: the fold keeps human
     labels only."""
-    from factory.events.reader import read_typed
-
     sampled = set(labels_of(project, gate_id))
-    found: dict[str, bool] = {}
-    for event in read_typed(project.paths.events_dir, project.catalog, ["gate.audit_labelled"]):
-        act = str(event.payload.get("act_event_id"))
-        if event.actor.kind == "agent" and act in sampled:
-            found[act] = bool(event.payload.get("correct"))
-    return found
+    if not sampled:
+        return {}
+    with project.index.connect() as conn:
+        has_agent_labels = conn.execute(
+            text(
+                "SELECT 1 FROM events WHERE type = 'gate.audit_labelled' "
+                "AND actor_kind = 'agent' LIMIT 1"
+            )
+        ).first()
+    if has_agent_labels is None:
+        return {}
+    return {act: v for act, v in _all_agent_gate_labels(project).items() if act in sampled}
 
 
 def gate_trust(project: Project, gate_id: str) -> GateTrust:
@@ -174,9 +192,10 @@ def trust_ledger(project: Project) -> tuple[GateTrust, ...]:
     """One row per decision gate with at least one agent act, in registry order."""
     from factory.services.modules.default import default_modules  # the registry imports services
 
-    rows = (
-        gate_trust(project, g.gate_id)
-        for g in default_modules().gates()
-        if g.kind is GateKind.DECISION
-    )
-    return tuple(r for r in rows if r.closed_by_agent > 0)
+    with project.index.frozen_sync(), call_memo.entering():
+        rows = (
+            gate_trust(project, g.gate_id)
+            for g in default_modules().gates()
+            if g.kind is GateKind.DECISION
+        )
+        return tuple(r for r in rows if r.closed_by_agent > 0)

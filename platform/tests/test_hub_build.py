@@ -636,3 +636,70 @@ def test_corpus_payload_has_citation_rate_results_and_no_absolute_paths(
             "file" not in doc and doc["inspector"].startswith("../conversion/doc/")
         )
     assert "/home/" not in json.dumps(payload["works"])
+
+
+def test_payload_inputs_covers_all_builders_except_payload_events() -> None:
+    assert set(hb.BUILDERS) - set(hb.PAYLOAD_EVENTS) <= set(hb.PAYLOAD_INPUTS)
+    assert not hb.reads("platform", "project.created")
+    assert not hb.reads("platform", "inbox.link_added")
+    assert hb.reads("pipeline", "runner.finished")
+    assert not hb.reads("sources", "runner.finished")
+    assert hb.reads("sources", "file.converted")
+    assert hb.reads("learn", "feed.fetched")
+    assert not hb.reads("learn", "file.converted")
+    assert hb.reads("living", "notice.recorded")
+    assert not hb.reads("living", "runner.finished")
+    assert hb.reads("protocol", "protocol.amended")
+    assert not hb.reads("protocol", "runner.finished")
+    assert hb.reads("levels", "gate.decided")
+    assert not hb.reads("levels", "feed.fetched")
+    assert hb.reads("contradictions", "contradiction.proposed")
+    assert not hb.reads("contradictions", "runner.finished")
+    assert hb.reads("chat", "chat.requested")
+    assert hb.reads("chat", "runner.finished")
+
+
+def test_warm_builder_reuses_context_until_last_event_id_changes(
+    world: Project, tmp_path: Path
+) -> None:
+    from factory.model.screening import Channel
+    from factory.services import inbox as inbox_service
+
+    out = tmp_path / "warm"
+    worker = hb.WarmBuilder(world)
+    r1 = worker.build_into(["living"], out)
+    assert r1.errors == {} and "living" in r1.payloads
+    ctx1 = worker._ctx
+    assert ctx1 is not None
+    assert (out / "data/living.json").is_file() and (out / "data/living.json.gz").is_file()
+
+    r2 = worker.build_into(["protocol"], out)
+    assert r2.errors == {} and "protocol" in r2.payloads
+    assert worker._ctx is ctx1  # context reused when last_event_id is unchanged
+
+    inbox_service.add_links(
+        world, world.human_actor(), [inbox_service.LinkInput("10.1234/warm-reset")], Channel.CLI
+    )
+    r3 = worker.build_into(["living"], out)
+    assert r3.errors == {} and worker._ctx is not ctx1
+
+
+def test_cli_hub_worker_builds_requests_and_exits_on_eof(
+    world: Project, settings: Settings, tmp_path: Path
+) -> None:
+    out = tmp_path / "worker-out"
+    req = json.dumps({"names": ["living", "overview"], "out": str(out)}) + "\n"
+    result = CliRunner().invoke(
+        app,
+        ["hub", "worker", world.paths.slug, "--out", str(out), "--idle", "0"],
+        input=req,
+        env=_env(settings.root),
+    )
+    assert result.exit_code == 0, result.output
+    lines = [json.loads(line) for line in result.output.strip().splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert lines[0]["ok"] is True
+    assert set(lines[0]["payloads"]) == {"living", "overview"}
+    assert lines[0]["errors"] == {}
+    assert (out / "data/living.json").is_file()
+    assert (out / "data/overview.json.gz").is_file()

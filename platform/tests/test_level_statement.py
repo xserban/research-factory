@@ -210,3 +210,134 @@ def test_statement_carries_the_validation_label_for_the_hub_chip(
     assert statement.validation_label in render_level_statement(statement)
     legacy = init_project(settings, "old", "pilot", session=SESSION, clock=clock)
     assert build_statement(legacy).validation_label is None
+
+
+def test_level_statement_sql_fast_paths_skip_raw_event_reads(
+    settings: Settings, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import factory.events.reader as reader
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("raw log scan should not run")
+
+    monkeypatch.setattr(reader, "read_typed", boom)
+    monkeypatch.setattr(reader, "read_all", boom)
+    if hasattr(level_statement, "read_typed"):
+        monkeypatch.setattr(level_statement, "read_typed", boom)
+
+    project = init_project(settings, "demo", None, session=SESSION, clock=clock, tier="brief")
+    statement = build_statement(project, skipped=lambda _t: ())
+    assert not statement.person_reviewed
+    assert "passes that ran: screening none; extraction none" in statement.lines
+    assert "audit: no sample drawn (unvalidated)" in statement.lines
+
+
+def test_validation_lines_and_person_reviewed_read_real_events_from_sql(
+    settings: Settings,
+    clock: FixedClock,
+    human: object,
+    agent: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import factory.events.reader as reader
+    from factory.events.envelope import Actor
+    from factory.model.extraction import ClaimRecorded, ClaimType, EvidenceType, Strength
+    from factory.model.screening import (
+        AuditLabelled,
+        AuditSampled,
+        Channel,
+        DecisionRecorded,
+        PassLabel,
+        ScreeningPhase,
+        ScreeningStage,
+        Verdict,
+    )
+
+    assert isinstance(human, Actor) and isinstance(agent, Actor)
+    project = init_project(settings, "demo", None, session=SESSION, clock=clock, tier="brief")
+    blob = project.blobs.put_json({"pass": "test"})
+    project.record(
+        [
+            project.events.make(
+                "screening.decision_recorded",
+                DecisionRecorded(
+                    decision_id=project.ids.new("dec"),
+                    work_id="rf:000000000001",
+                    pass_label=PassLabel.A,
+                    phase=ScreeningPhase.SCREENING,
+                    stage=ScreeningStage.TITLE_ABSTRACT,
+                    verdict=Verdict.INCLUDE,
+                    criterion=None,
+                    quote="quoted text",
+                    rationale="relevant",
+                    protocol_id="P@00000001",
+                    task_id=project.ids.new("tsk"),
+                    supersedes=None,
+                ),
+                agent,
+                input_blob=blob,
+            ),
+            project.events.make(
+                "extraction.claim_recorded",
+                ClaimRecorded(
+                    claim_id=project.ids.new("clm"),
+                    work_id="rf:000000000001",
+                    pass_label=PassLabel.B,
+                    task_id=project.ids.new("tsk"),
+                    protocol_id="P@00000001",
+                    document_id=project.ids.new("doc"),
+                    conversion_id=project.ids.new("cnv"),
+                    statement="Supported claim.",
+                    claim_type=ClaimType.FINDING,
+                    evidence_type=EvidenceType.EXPERIMENT,
+                    strength=Strength.STRONG,
+                    anchor="s1.p1",
+                    quote="evidence",
+                    supersedes=None,
+                ),
+                agent,
+                input_blob=blob,
+            ),
+        ]
+    )
+    audit_id = project.ids.new("aud")
+    project.record(
+        [
+            project.events.make(
+                "audit.sampled",
+                AuditSampled(
+                    audit_id=audit_id,
+                    work_ids=("rf:000000000001",),
+                    random_seed=1,
+                    population=1,
+                    exclusions=0,
+                    inclusions=1,
+                ),
+                human,
+            ),
+            project.events.make(
+                "audit.labelled",
+                AuditLabelled(
+                    audit_id=audit_id,
+                    work_id="rf:000000000001",
+                    verdict="include",
+                    criterion=None,
+                    channel=Channel.CLI,
+                ),
+                human,
+            ),
+        ]
+    )
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("raw log scan should not run")
+
+    monkeypatch.setattr(reader, "read_typed", boom)
+    monkeypatch.setattr(reader, "read_all", boom)
+    if hasattr(level_statement, "read_typed"):
+        monkeypatch.setattr(level_statement, "read_typed", boom)
+
+    statement = build_statement(project, skipped=lambda _t: ())
+    assert statement.person_reviewed
+    assert "passes that ran: screening A; extraction B" in statement.lines
+    assert "audit: 1 sample(s) drawn, 1 label(s) recorded" in statement.lines
