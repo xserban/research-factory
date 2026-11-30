@@ -1114,3 +1114,143 @@ def test_status_reports_a_state_per_payload(project: Project, calls: list[str]) 
     status = service.status()
     assert status["corpus"]["state"] == "failed" and status["corpus"]["error"] == "build failed"
     assert status["costs"]["fresh"] is True  # the old keys stay
+
+
+def test_asset_version_change_does_not_change_payload_fingerprint(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub_serve.code_hash.cache_clear()
+    before = {n: hub_serve.fingerprint(project, n) for n in ("overview", "corpus", "landscape")}
+    monkeypatch.setattr(hub_ui, "asset_version", lambda: "changed-asset-version")
+    hub_serve.code_hash.cache_clear()
+    after = {n: hub_serve.fingerprint(project, n) for n in ("overview", "corpus", "landscape")}
+    assert after == before
+
+
+def test_payload_code_hash_differs_per_builder_and_reacts_to_imported_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pathlib import Path
+
+    assert hub_serve.payload_code_hash("costs") != hub_serve.payload_code_hash("overview")
+    assert hub_serve.payload_code_hash("platform") != hub_serve.payload_code_hash("protocol")
+    assert hub_serve.payload_code_hash("grid-m-test") == hub_serve.payload_code_hash("mining")
+    assert hub_serve.payload_code_hash(hub_serve.GRIDS) == hub_serve.payload_code_hash("mining")
+
+    before_overview = hub_serve.payload_code_hash("overview")
+    before_costs = hub_serve.payload_code_hash("costs")
+    before_ideas = hub_serve.payload_code_hash("ideas")
+    before_intuition = hub_serve.payload_code_hash("intuition")
+
+    flow_ledger_path = Path(hub_serve.__file__).resolve().parent / "flow_ledger.py"
+    real_stat = Path.stat
+    real_read = Path.read_bytes
+
+    def fake_stat(self: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        st = real_stat(self, *args, **kwargs)
+        if self == flow_ledger_path:
+            vals = list(st)
+            vals[6] = st.st_size + 1  # st_size
+            vals[8] = st.st_mtime + 1  # st_mtime
+            return os.stat_result(vals)
+        return st
+
+    def fake_read(self: Path) -> bytes:
+        data = real_read(self)
+        if self == flow_ledger_path:
+            return data + b"\n# edited\n"
+        return data
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    monkeypatch.setattr(Path, "read_bytes", fake_read)
+
+    assert hub_serve.payload_code_hash("overview") != before_overview
+    assert hub_serve.payload_code_hash("ideas") == before_ideas
+    assert hub_serve.payload_code_hash("intuition") == before_intuition
+    assert hub_serve.payload_code_hash("costs") != before_costs
+
+
+def test_build_gate_caps_concurrent_builds_across_payload_services(
+    settings: Settings, clock: FixedClock, project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory.services.project import init_project
+
+    other = init_project(settings, "other", "pilot", session=SESSION, clock=clock)
+    gate = threading.Semaphore(1)
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+
+    def slow(ctx: hb.HubContext) -> dict[str, Any]:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.15)
+        with lock:
+            active -= 1
+        return {"slug": ctx.project.paths.slug}
+
+    monkeypatch.setitem(hb.BUILDERS, "overview", slow)
+    monkeypatch.setattr(hub_serve, "LINGER", 0.0)
+    s1 = hub_serve.PayloadService(project, build_gate=gate)
+    s2 = hub_serve.PayloadService(other, build_gate=gate)
+    try:
+        s1.get("overview")
+        s2.get("overview")
+        _idle(s1)
+        _idle(s2)
+        assert peak == 1
+        assert isinstance(s1.get("overview"), hub_serve.Ready)
+        assert isinstance(s2.get("overview"), hub_serve.Ready)
+    finally:
+        s1.stop()
+        s2.stop()
+
+
+def test_warm_worker_reuses_one_subprocess_across_batches(
+    project: Project, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    script = (
+        "import json, os, pathlib, sys\n"
+        "while True:\n"
+        "    line = sys.stdin.readline()\n"
+        "    if not line:\n"
+        "        break\n"
+        "    if not line.strip():\n"
+        "        continue\n"
+        "    req = json.loads(line)\n"
+        "    out = pathlib.Path(req['out']) / 'data'\n"
+        "    out.mkdir(parents=True, exist_ok=True)\n"
+        "    for name in req['names']:\n"
+        "        (out / f'{name}.json').write_text(json.dumps({'pid': os.getpid()}) + '\\n')\n"
+        "    reply = json.dumps({'ok': True, 'payloads': req['names'], 'errors': {}})\n"
+        "    sys.stdout.write(reply + '\\n')\n"
+        "    sys.stdout.flush()\n"
+    )
+    monkeypatch.setattr(hub_serve, "spawn_builder", hub_serve._spawn_default_worker)
+    monkeypatch.setattr(
+        hub_serve,
+        "worker_command",
+        lambda proj, cache_dir, idle: [sys.executable, "-c", script],
+    )
+    monkeypatch.setattr(hub_serve, "LINGER", 2.0)
+    service = hub_serve.PayloadService(project)
+    try:
+        deadline = time.monotonic() + 20
+        a1 = service.get("overview")
+        while not isinstance(a1, hub_serve.Ready) and time.monotonic() < deadline:
+            time.sleep(0.05)
+            a1 = service.get("overview")
+        assert isinstance(a1, hub_serve.Ready)
+        pid1 = json.loads(a1.body)["pid"]
+
+        a2 = service.get("living")
+        while not isinstance(a2, hub_serve.Ready) and time.monotonic() < deadline:
+            time.sleep(0.05)
+            a2 = service.get("living")
+        assert isinstance(a2, hub_serve.Ready)
+        pid2 = json.loads(a2.body)["pid"]
+        assert pid1 == pid2 and pid1 != os.getpid()
+    finally:
+        service.stop()

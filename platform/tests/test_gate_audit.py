@@ -240,3 +240,68 @@ def test_rebuild_determinism_with_gate_audit(
     assert project.index.state_hash() == before
     report = gate_audit_report(project, LINK)
     assert report is not None and report.incorrect == 1
+
+
+def test_agent_labels_skips_log_scan_when_unsampled_or_no_agent_labels(
+    project: Project,
+    extraction: str,
+    agent: Actor,
+    human: Actor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import factory.events.reader as reader
+    from factory.services import gate_trust
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("read_typed should not run")
+
+    monkeypatch.setattr(reader, "read_typed", boom)
+    assert gate_trust.agent_labels(project, LINK) == {}
+
+    monkeypatch.undo()
+    _second_agent_confirms(project, extraction, agent)
+    gate_audit_sample(project, human, LINK, random_seed=4)
+
+    monkeypatch.setattr(reader, "read_typed", boom)
+    assert gate_trust.agent_labels(project, LINK) == {}
+
+
+def test_agent_labels_memoises_log_scan_and_keeps_latest_label(
+    project: Project,
+    extraction: str,
+    agent: Actor,
+    agent_other: Actor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import factory.events.reader as reader
+    from factory.model.levels import AutonomyLevel
+    from factory.services import call_memo, gate_trust
+    from factory.services import project as project_service
+
+    monkeypatch.setattr(
+        project_service,
+        "project_levels",
+        lambda _p: type("L", (), {"autonomy_level": AutonomyLevel.SUPERVISED})(),
+    )
+    _second_agent_confirms(project, extraction, agent)
+    sampled = gates.gate_audit_sample_platform(project, LINK)
+    [act] = sampled.act_event_ids
+    third = agent_other.model_copy(update={"session": "01JZ9Q3K5M7N8P0R2S4T6V8W0Z"})
+    gates.gate_audit_record_agent(project, third, sampled.audit_id, act, False, "first")
+    gates.gate_audit_record_agent(project, third, sampled.audit_id, act, True, "revised")
+
+    calls = 0
+    real_read_typed = reader.read_typed
+
+    def counting_read_typed(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        return real_read_typed(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(reader, "read_typed", counting_read_typed)
+    with call_memo.entering():
+        first_read = gate_trust.agent_labels(project, LINK)
+        second_read = gate_trust.agent_labels(project, LINK)
+    assert first_read == {act: True}
+    assert second_read == {act: True}
+    assert calls == 1

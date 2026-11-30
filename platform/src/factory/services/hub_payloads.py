@@ -729,14 +729,19 @@ def _load_year_external(
     return out
 
 
-def overview_payload(project: Project, data: FlowData | None = None) -> dict[str, Any]:
+def overview_payload(
+    project: Project,
+    data: FlowData | None = None,
+    *,
+    graph: CitationGraph | None = None,
+) -> dict[str, Any]:
     """Lead facts, pipeline strip, papers per month, composition, most cited and next actions."""
     d = data or load_flow_data(project)
     inc = list(d.sets.included)
     source_of = {w: d.sets.miner_source(w) for w in inc}
     human_values = _load_role_field(project, source_of, "human")
     humans = human_share(human_values)
-    cites = cited_here(project, inc)
+    cites = cited_here(project, inc, graph)
     pub = _load_publication(project, inc)
     layers = layers_of(project)
 

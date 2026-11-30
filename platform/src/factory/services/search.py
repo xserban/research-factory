@@ -9,6 +9,7 @@ The SQLite projection (`factory.index.search`) is the only place these are read 
 import dataclasses
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -44,6 +45,26 @@ from factory.sources.http import redact
 from factory.sources.registry import INTERFACES, SourceFactory
 
 _PROVENANCE_COLUMNS = "work_id, run_id, query_id, source, method, raw_blob, raw_ref, at"
+
+
+@dataclass(frozen=True)
+class ProvenanceStub:
+    """Lightweight provenance fields for flow and PRISMA counts."""
+
+    source: str
+    run_id: str
+    query_id: str
+    method: ProvenanceMethod
+
+
+@dataclass(frozen=True)
+class WorkStub:
+    """Lightweight work projection avoiding Pydantic `Work` hydration."""
+
+    id: str
+    title: str
+    year: int | None
+    provenance: tuple[ProvenanceStub, ...]
 
 
 class RunSummary(StrictModel):
@@ -456,6 +477,70 @@ def list_works(project: Project, *, include_probe: bool = False) -> list[Work]:
     `include_probe` lists every stored work, probe-only ones included, with all their provenance.
     """
     return _load_works(project, corpus=not include_probe)
+
+
+def _year_from_published(published: object) -> int | None:
+    if published is None:
+        return None
+    text_val = str(published)
+    return int(text_val[:4]) if len(text_val) >= 4 and text_val[:4].isdigit() else None
+
+
+@memoised
+def list_work_stubs(project: Project, *, include_probe: bool = False) -> list[WorkStub]:
+    """Lightweight corpus stubs without hydrating Pydantic `Work` models."""
+    project.index.sync()
+    with project.index.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT work_id, json_extract(data, '$.title'), "
+                "json_extract(data, '$.dates.published') FROM works ORDER BY work_id"
+            )
+        ).all()
+        prov_rows = conn.execute(
+            text(
+                "SELECT work_id, source, run_id, query_id, method "
+                "FROM provenance ORDER BY at, run_id"
+            )
+        ).all()
+        probe_queries = (
+            set()
+            if include_probe
+            else {
+                str(row[0])
+                for row in conn.execute(
+                    text("SELECT query_id FROM queries WHERE purpose = :probe"),
+                    {"probe": QueryPurpose.PROBE.value},
+                ).all()
+            }
+        )
+    by_work: dict[str, list[ProvenanceStub]] = {}
+    for work_id, source, run_id, query_id, method in prov_rows:
+        qid = str(query_id)
+        if qid in probe_queries:
+            continue
+        by_work.setdefault(str(work_id), []).append(
+            ProvenanceStub(
+                source=str(source),
+                run_id=str(run_id),
+                query_id=qid,
+                method=ProvenanceMethod(method),
+            )
+        )
+    stubs: list[WorkStub] = []
+    for wid, title, published in rows:
+        work_id = str(wid)
+        provenance = by_work.get(work_id)
+        if provenance or include_probe:
+            stubs.append(
+                WorkStub(
+                    id=work_id,
+                    title=str(title),
+                    year=_year_from_published(published),
+                    provenance=tuple(provenance or ()),
+                )
+            )
+    return stubs
 
 
 def corpus_size(project: Project) -> tuple[int, int]:

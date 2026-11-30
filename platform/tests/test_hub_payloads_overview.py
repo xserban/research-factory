@@ -241,3 +241,28 @@ def test_overview_without_a_listed_human_miner_leaves_values_uncoded(
     assert out["lead"]["human"]["share_none"] is None
     assert out["lead"]["read_in_full"] == 0
     assert out["sets"]["not_read_yet"] == out["sets"]["included"]
+
+
+def test_overview_payload_uses_provided_citation_graph(
+    project: Project,
+    agent: Actor,
+    human: Actor,
+    mock_sources: SourcesFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ft_world(project, agent, human, mock_sources)
+    data = hp.load_flow_data(project)
+    inc = list(data.sets.included)
+    assert len(inc) >= 3
+    graph = make_graph(inc, [(inc[1], inc[0]), (inc[2], inc[0])])
+
+    def fail_load(_project: Project) -> CitationGraph:
+        raise AssertionError("load_citation_graph should not be called when graph is provided")
+
+    monkeypatch.setattr(hp, "load_citation_graph", fail_load)
+    expected = hp.cited_here(project, inc, graph)
+    out = hp.overview_payload(project, data, graph=graph)
+    assert out["cited_here"][inc[0]] == [expected[inc[0]].count, expected[inc[0]].self_count]
+    assert out["cited_here"][inc[0]][0] == 2
+    assert out["most_cited"][0]["id"] == inc[0]
+    assert out["most_cited"][0]["cited_here"] == 2

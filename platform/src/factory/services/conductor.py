@@ -29,11 +29,12 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal, Protocol, cast
 
 from pydantic import JsonValue
+from sqlalchemy import bindparam, text
 
 from factory.canonical import canonical_json
 from factory.errors import FactoryValidationError, ValidationIssue
 from factory.events.envelope import Event
-from factory.events.reader import read_all, read_typed
+from factory.events.reader import read_typed
 from factory.model.base import StrictModel
 from factory.model.conductor import (
     ConductorFinished,
@@ -239,6 +240,16 @@ class _Trail:
 
 def _load(project: Project) -> _Trail | None:
     """The latest conductor run that is not finished. System events only."""
+    project.index.sync()
+    with project.index.connect() as conn:
+        has_started = conn.execute(
+            text(
+                "SELECT 1 FROM events WHERE type = 'conductor.started' "
+                "AND actor_kind = 'system' LIMIT 1"
+            )
+        ).first()
+    if has_started is None:
+        return None
     events = [
         e
         for e in read_typed(project.paths.events_dir, project.catalog, EVENT_TYPES)
@@ -402,17 +413,22 @@ _CHECK_ACTS: Final[Mapping[str, tuple[str, ...]]] = {
 it."""
 
 
-def gate_act_closes(gate_id: str, event_type: str, actor_kind: str) -> bool:
-    """Whether an event closes `gate_id`: a human actor and one of the gate's own act events
-    (`GateSpec.act_events`, the module declarations). A gate the registry does not know is never
-    closed here: it stays human (decision 84.6) and waits."""
+def _gate_act_events(gate_id: str) -> frozenset[str]:
+    """The act event types of `gate_id`, or its check acts when not a declared gate."""
     from factory.services.modules.default import default_modules
 
     try:
         acts = default_modules().gate(gate_id).act_events
     except KeyError:
         acts = _CHECK_ACTS.get(gate_id, ())
-    return actor_kind == "human" and event_type in acts
+    return frozenset(acts)
+
+
+def gate_act_closes(gate_id: str, event_type: str, actor_kind: str) -> bool:
+    """Whether an event closes `gate_id`: a human actor and one of the gate's own act events
+    (`GateSpec.act_events`, the module declarations). A gate the registry does not know is never
+    closed here: it stays human (decision 84.6) and waits."""
+    return actor_kind == "human" and event_type in _gate_act_events(gate_id)
 
 
 def default_gate_closed(project: Project, stage_id: str, gate_id: str) -> bool:
@@ -431,11 +447,19 @@ def default_gate_closed(project: Project, stage_id: str, gate_id: str) -> bool:
     )
     if after is None:
         return False
-    return any(
-        gate_act_closes(gate_id, e.type, e.actor.kind)
-        for e in read_all(project.paths.events_dir, project.catalog)
-        if e.id > after
-    )
+    acts = _gate_act_events(gate_id)
+    if not acts:
+        return False
+    project.index.sync()
+    with project.index.connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT 1 FROM events WHERE id > :after AND actor_kind = 'human' "
+                "AND type IN :types LIMIT 1"
+            ).bindparams(bindparam("types", expanding=True)),
+            {"after": after, "types": sorted(acts)},
+        ).first()
+    return row is not None
 
 
 @dataclass(frozen=True)

@@ -49,6 +49,7 @@ from factory.model.references import Direction, Via
 from factory.model.screening import ScreeningPhase
 from factory.model.search import QueryKind, QueryPurpose, RunStatus
 from factory.model.work import ProvenanceMethod, Work
+from factory.services import call_memo
 from factory.services.agreement import (
     Outcome,
     cannot_assess_open,
@@ -57,13 +58,13 @@ from factory.services.agreement import (
     tolerated_unscreened_works,
 )
 from factory.services.context import Project
-from factory.services.dedup import absorbed_by_primary, active_merges, canonical_works
+from factory.services.dedup import absorbed_by_primary, active_merges, canonical_work_stubs
 from factory.services.fulltext_screening import fulltext_queue
 from factory.services.fulltext_status import fulltext_status
 from factory.services.protocol import current_protocol, registered_deviation, registered_import
 from factory.services.ranked_queue import stop_rules_text
 from factory.services.screening import background_works, screening_stops, stop_unscreened
-from factory.services.search import RunSummary
+from factory.services.search import RunSummary, WorkStub
 from factory.services.snowball import query_yields, recorded_rounds
 
 UNCONVERTED = "unconverted"
@@ -415,74 +416,76 @@ class SearchReport(StrictModel):
 
 def prisma_flow(project: Project) -> PrismaFlow:
     """The PRISMA 2020 flow of the project as the events stand now."""
-    project.index.sync()
-    canonical = canonical_works(project)
-    outcomes = final_outcomes(project)
-    criteria = exclusion_criteria(project)
+    with project.index.frozen_sync(), call_memo.entering():
+        canonical = canonical_work_stubs(project)
+        outcomes = final_outcomes(project)
+        criteria = exclusion_criteria(project)
 
-    databases = _database_records(project)
-    imports = has_admission(project)
-    other = {method.value: 0 for method in reported_other_methods(project, imports=imports)}
-    mechanisms = _chase_mechanisms(project)
-    detail = dict.fromkeys(OTHER_DETAIL_KEYS, 0)
-    canonical_with_database = 0
-    excluded: dict[str, int] = {}
-    included = pending = not_screened = 0
-    unscreened = stop_unscreened(project)
-    tolerated = tolerated_unscreened_works(project) - unscreened
-    tolerated_pending: list[str] = []
-    kept = background_works(project, stage=ScreeningStage.TITLE_ABSTRACT, criteria=criteria)
-    background: dict[str, int] = {}
-    for work in canonical:
-        methods = {entry.method for entry in work.provenance}
-        if ProvenanceMethod.DATABASE in methods:
-            canonical_with_database += 1
-        else:
-            method = _other_method(work)
-            other[method.value] += 1
-            if method is ProvenanceMethod.CITATION_CHASE:
-                mechanism = mechanisms.get(_first_chase_run(work), CHASE_UNATTRIBUTED)
-                detail[mechanism] = detail.get(mechanism, 0) + 1
-        outcome = outcomes[work.id]
-        if outcome is Outcome.INCLUDED:
-            included += 1
-        elif outcome is Outcome.PENDING:
-            pending += 1
-            not_screened += work.id in unscreened
-            if work.id in tolerated:
-                tolerated_pending.append(work.id)
-        else:
-            criterion = criteria.get(work.id) or UNSPECIFIED
-            excluded[criterion] = excluded.get(criterion, 0) + 1
-            if work.id in kept:
-                background[criterion] = background.get(criterion, 0) + 1
+        databases = _database_records(project)
+        imports = has_admission(project)
+        other = {method.value: 0 for method in reported_other_methods(project, imports=imports)}
+        mechanisms = _chase_mechanisms(project)
+        detail = dict.fromkeys(OTHER_DETAIL_KEYS, 0)
+        canonical_with_database = 0
+        excluded: dict[str, int] = {}
+        included = pending = not_screened = 0
+        unscreened = stop_unscreened(project)
+        tolerated = tolerated_unscreened_works(project) - unscreened
+        tolerated_pending: list[str] = []
+        kept = background_works(project, stage=ScreeningStage.TITLE_ABSTRACT, criteria=criteria)
+        background: dict[str, int] = {}
+        for work in canonical:
+            methods = {entry.method for entry in work.provenance}
+            if ProvenanceMethod.DATABASE in methods:
+                canonical_with_database += 1
+            else:
+                method = _other_method(work)
+                other[method.value] += 1
+                if method is ProvenanceMethod.CITATION_CHASE:
+                    mechanism = mechanisms.get(_first_chase_run(work), CHASE_UNATTRIBUTED)
+                    detail[mechanism] = detail.get(mechanism, 0) + 1
+            outcome = outcomes[work.id]
+            if outcome is Outcome.INCLUDED:
+                included += 1
+            elif outcome is Outcome.PENDING:
+                pending += 1
+                not_screened += work.id in unscreened
+                if work.id in tolerated:
+                    tolerated_pending.append(work.id)
+            else:
+                criterion = criteria.get(work.id) or UNSPECIFIED
+                excluded[criterion] = excluded.get(criterion, 0) + 1
+                if work.id in kept:
+                    background[criterion] = background.get(criterion, 0) + 1
 
-    protocol = current_protocol(project)
-    boxes = full_text_boxes(project)
-    stops = screening_stops(project)
-    return PrismaFlow(
-        identified_databases=databases,
-        identified_other=other,
-        identified_other_detail=detail if other[ProvenanceMethod.CITATION_CHASE.value] else {},
-        duplicates_removed=sum(databases.values()) - canonical_with_database,
-        version_pair_merges=sum("version-pair" in merge.rule for merge in active_merges(project)),
-        identical_title_merges=sum(
-            "title-identical" in merge.rule for merge in active_merges(project)
-        ),
-        screened=len(canonical),
-        excluded=dict(sorted(excluded.items())),
-        pending=pending,
-        included=included,
-        full_text=boxes,
-        included_in_review=boxes.included if boxes.stage_run else None,
-        provisional=pending - not_screened - len(tolerated_pending) > 0,
-        protocol_id=None if protocol is None else protocol.protocol_id,
-        stop_rule=stop_rules_text(stops) if stops else None,
-        not_screened_stop=not_screened,
-        unscreened_tolerated=len(tolerated_pending),
-        unscreened_tolerated_works=sorted(tolerated_pending),
-        background=dict(sorted(background.items())),
-    )
+        protocol = current_protocol(project)
+        boxes = full_text_boxes(project)
+        stops = screening_stops(project)
+        return PrismaFlow(
+            identified_databases=databases,
+            identified_other=other,
+            identified_other_detail=detail if other[ProvenanceMethod.CITATION_CHASE.value] else {},
+            duplicates_removed=sum(databases.values()) - canonical_with_database,
+            version_pair_merges=sum(
+                "version-pair" in merge.rule for merge in active_merges(project)
+            ),
+            identical_title_merges=sum(
+                "title-identical" in merge.rule for merge in active_merges(project)
+            ),
+            screened=len(canonical),
+            excluded=dict(sorted(excluded.items())),
+            pending=pending,
+            included=included,
+            full_text=boxes,
+            included_in_review=boxes.included if boxes.stage_run else None,
+            provisional=pending - not_screened - len(tolerated_pending) > 0,
+            protocol_id=None if protocol is None else protocol.protocol_id,
+            stop_rule=stop_rules_text(stops) if stops else None,
+            not_screened_stop=not_screened,
+            unscreened_tolerated=len(tolerated_pending),
+            unscreened_tolerated_works=sorted(tolerated_pending),
+            background=dict(sorted(background.items())),
+        )
 
 
 def has_admission(project: Project) -> bool:
@@ -721,7 +724,7 @@ def _database_records(project: Project) -> dict[str, int]:
     return {str(source): int(count) for source, count in rows}
 
 
-def _first_chase_run(work: Work) -> str:
+def _first_chase_run(work: Work | WorkStub) -> str:
     return min(e.run_id for e in work.provenance if e.method is ProvenanceMethod.CITATION_CHASE)
 
 
@@ -731,13 +734,13 @@ def unattributed_chase_runs(project: Project) -> list[str]:
     return sorted(
         {
             run
-            for work in canonical_works(project)
+            for work in canonical_work_stubs(project)
             if _other_method_applies(work) and (run := _first_chase_run(work)) not in mechanisms
         }
     )
 
 
-def _other_method_applies(work: Work) -> bool:
+def _other_method_applies(work: Work | WorkStub) -> bool:
     """Whether the work counts under `citation-chase` in the flow's other methods."""
     methods = {entry.method for entry in work.provenance}
     return (
@@ -781,7 +784,7 @@ def _chase_mechanisms(project: Project) -> dict[str, str]:
     return out
 
 
-def _other_method(work: Work) -> ProvenanceMethod:
+def _other_method(work: Work | WorkStub) -> ProvenanceMethod:
     """The highest-precedence non-database method among a work's provenance."""
     methods = {entry.method for entry in work.provenance}
     for method in OTHER_METHODS:

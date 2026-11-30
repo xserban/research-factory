@@ -21,10 +21,11 @@ Invariants: items are sorted by gate order, then title/abstract before full text
 from enum import StrEnum
 
 from factory.errors import FactoryValidationError
+from factory.events.reader import cached_reads
 from factory.model.base import StrictModel
 from factory.model.members import ProjectRole
 from factory.model.protocol import ProtocolStatus, ScreeningStage
-from factory.services import version_pairs
+from factory.services import call_memo, version_pairs
 from factory.services.agreement import screen_agreement
 from factory.services.audit import audit_report
 from factory.services.calibration import calibration_drawn, calibration_status
@@ -131,109 +132,114 @@ class HumanQueue(StrictModel):
 def human_queue(project: Project, *, agent: bool = False) -> HumanQueue:
     """The pending human acts of `project`; items with a positive count only. `agent` is the
     agent path's variant (see the module docstring)."""
-    project.index.sync()
-    slug = project.paths.slug
-    base = f"factory --project {slug}"
-    stages = [ScreeningStage.TITLE_ABSTRACT]
-    if has_full_text_plan(project):
-        stages.append(ScreeningStage.FULL_TEXT)
-    items: list[HumanItem] = []
-    held = {} if agent else members(project)
+    with project.index.frozen_sync(), call_memo.entering(), cached_reads():
+        slug = project.paths.slug
+        base = f"factory --project {slug}"
+        stages = [ScreeningStage.TITLE_ABSTRACT]
+        if has_full_text_plan(project):
+            stages.append(ScreeningStage.FULL_TEXT)
+        items: list[HumanItem] = []
+        held = {} if agent else members(project)
 
-    def add(gate: Gate, stage: ScreeningStage | None, count: int, command: str) -> None:
-        if count > 0:
-            items.append(
-                HumanItem(
-                    gate=gate,
-                    stage=None if stage is None else stage.value,
-                    count=count,
-                    command=command,
-                    assignee=assignee_for(gate, held),
+        def add(gate: Gate, stage: ScreeningStage | None, count: int, command: str) -> None:
+            if count > 0:
+                items.append(
+                    HumanItem(
+                        gate=gate,
+                        stage=None if stage is None else stage.value,
+                        count=count,
+                        command=command,
+                        assignee=assignee_for(gate, held),
+                    )
                 )
-            )
 
-    protocol = current_protocol(project)
-    add(
-        Gate.PRESS_CONFIRMATION,
-        None,
-        int(protocol is not None and protocol.press == "reviewed"),
-        f"{base} protocol confirm-press <review-id>",
-    )
-    for stage in stages:
-        calibration = calibration_status(project, stage=stage)
-        if (
-            protocol is not None
-            and protocol.status is ProtocolStatus.READY
-            and calibration.required
-            and not calibration_drawn(project, stage=stage)
-        ):
-            # The draw itself is the awaiting act: screening is refused until it is made.
+        protocol = current_protocol(project)
+        add(
+            Gate.PRESS_CONFIRMATION,
+            None,
+            int(protocol is not None and protocol.press == "reviewed"),
+            f"{base} protocol confirm-press <review-id>",
+        )
+        for stage in stages:
+            calibration = calibration_status(project, stage=stage)
+            if (
+                protocol is not None
+                and protocol.status is ProtocolStatus.READY
+                and calibration.required
+                and not calibration_drawn(project, stage=stage)
+            ):
+                # The draw itself is the awaiting act: screening is refused until it is made.
+                add(
+                    Gate.CALIBRATION_LABELS,
+                    stage,
+                    1,
+                    f"{base} calibrate draw --stage {stage.value}",
+                )
             add(
                 Gate.CALIBRATION_LABELS,
                 stage,
-                1,
-                f"{base} calibrate draw --stage {stage.value}",
+                calibration.drawn - calibration.labelled,
+                f"{base} calibrate label <work> <include|exclude> --stage {stage.value}",
+            )
+        for stage in stages:
+            add(
+                Gate.SCREENING_DISAGREEMENTS,
+                stage,
+                _screening_disagreements(project, stage),
+                f"{base} screen disagreements --stage {stage.value}",
+            )
+        for stage in stages:
+            report = audit_report(project, stage=stage)
+            add(
+                Gate.SCREENING_AUDIT,
+                stage,
+                0 if report is None else report.sample_size - report.labelled,
+                f"{base} audit label <audit-id> <work> <include|exclude>",
             )
         add(
-            Gate.CALIBRATION_LABELS,
-            stage,
-            calibration.drawn - calibration.labelled,
-            f"{base} calibrate label <work> <include|exclude> --stage {stage.value}",
+            Gate.EXTRACTION_DISAGREEMENTS,
+            None,
+            extraction_disagreement_count(project),
+            f"{base} extract agreement",
         )
-    for stage in stages:
+        extraction = extraction_audit_report(project)
         add(
-            Gate.SCREENING_DISAGREEMENTS,
-            stage,
-            _screening_disagreements(project, stage),
-            f"{base} screen disagreements --stage {stage.value}",
+            Gate.EXTRACTION_AUDIT,
+            None,
+            0 if extraction is None else extraction.sample_size - extraction.labelled,
+            f"{base} extract audit-label <audit-id> <work> <row-key> <field> --correct|--incorrect",
         )
-    for stage in stages:
-        report = audit_report(project, stage=stage)
-        add(
-            Gate.SCREENING_AUDIT,
-            stage,
-            0 if report is None else report.sample_size - report.labelled,
-            f"{base} audit label <audit-id> <work> <include|exclude>",
-        )
-    add(
-        Gate.EXTRACTION_DISAGREEMENTS,
-        None,
-        extraction_disagreement_count(project),
-        f"{base} extract agreement",
-    )
-    extraction = extraction_audit_report(project)
-    add(
-        Gate.EXTRACTION_AUDIT,
-        None,
-        0 if extraction is None else extraction.sample_size - extraction.labelled,
-        f"{base} extract audit-label <audit-id> <work> <row-key> <field> --correct|--incorrect",
-    )
-    intake = intake_counts(project, agent=agent)
-    for gate, count in (
-        (Gate.IMPORT_CONFIRMATION, intake.confirmation),
-        (Gate.IMPORT_ADMISSION, intake.admission),
-        (Gate.ATTACHMENTS_WAITING, intake.attachments),
-        (Gate.DOCUMENTS_UNCONVERTED, intake.unconverted),
-        (Gate.INBOX_OPEN, intake.inbox),
-    ):
-        add(gate, None, count, f"{base} {INTAKE_COMMANDS[gate]}")
-    add(Gate.VERSION_PAIRS, None, len(version_pairs.candidates(project)), f"{base} dedup pairs")
-    waiting = _conductor_waiting(project)
-    if waiting is not None:
-        gate_id, step = waiting
-        command = CONDUCTOR_GATE_COMMANDS.get(gate_id, "conductor status")
-        items.append(
-            HumanItem(
-                gate=Gate.CONDUCTOR_WAITING,
-                stage=step,
-                count=1,
-                command=f"{base} {command}",
-                assignee=assignee_for(Gate.CONDUCTOR_WAITING, held),
+        intake = intake_counts(project, agent=agent)
+        for gate, count in (
+            (Gate.IMPORT_CONFIRMATION, intake.confirmation),
+            (Gate.IMPORT_ADMISSION, intake.admission),
+            (Gate.ATTACHMENTS_WAITING, intake.attachments),
+            (Gate.DOCUMENTS_UNCONVERTED, intake.unconverted),
+            (Gate.INBOX_OPEN, intake.inbox),
+        ):
+            add(gate, None, count, f"{base} {INTAKE_COMMANDS[gate]}")
+        add(Gate.VERSION_PAIRS, None, len(version_pairs.candidates(project)), f"{base} dedup pairs")
+        waiting = _conductor_waiting(project)
+        if waiting is not None:
+            gate_id, step = waiting
+            command = CONDUCTOR_GATE_COMMANDS.get(gate_id, "conductor status")
+            items.append(
+                HumanItem(
+                    gate=Gate.CONDUCTOR_WAITING,
+                    stage=step,
+                    count=1,
+                    command=f"{base} {command}",
+                    assignee=assignee_for(Gate.CONDUCTOR_WAITING, held),
+                )
             )
-        )
-    if not agent:  # agent-closed acts and audit samples are the researcher's to see
-        add(Gate.DEFERRED_REVIEW, None, deferred_count(project), f"{base} review deferred list")
-    return HumanQueue(items=items)
+        if not agent:  # agent-closed acts and audit samples are the researcher's to see
+            add(
+                Gate.DEFERRED_REVIEW,
+                None,
+                deferred_count(project),
+                f"{base} review deferred list",
+            )
+        return HumanQueue(items=items)
 
 
 def _conductor_waiting(project: Project) -> tuple[str, str] | None:

@@ -148,3 +148,116 @@ def test_autonomy_counts_per_gate(
     counts = autonomy_counts(project, LINK)
     assert counts == {Autonomy.HUMAN: 0, Autonomy.AUDITED_AGENT: 0, Autonomy.AGENT: 1}
     assert sum(autonomy_counts(project, "screening.resolve").values()) == 0
+
+
+def test_miner_resolutions_fast_paths_and_memo(
+    project: Project, human: Actor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import factory.events.reader as reader
+    from factory.model.extraction import ExtractionPassOpened, ExtractionResolved
+    from factory.services import call_memo, gates
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("unexpected log scan")
+
+    real_read_typed = reader.read_typed
+    monkeypatch.setattr(reader, "read_all", boom)
+    monkeypatch.setattr(reader, "read_typed", boom)
+    assert gates._miner_resolutions(project) == set()
+
+    project.record(
+        [
+            project.events.make(
+                "extraction.pass_opened",
+                ExtractionPassOpened(
+                    pass_label=PassLabel.A,
+                    random_seed=1,
+                    field_order="schema",
+                    pack="m-demo",
+                ),
+                human,
+            )
+        ]
+    )
+    assert gates._miner_resolutions(project) == set()
+
+    miner_event = project.events.make(
+        "extraction.resolved",
+        ExtractionResolved(
+            work_id="rf:000000000001",
+            row_key="rk_0123456789ab",
+            field=None,
+            choice="a",
+            reason="ok",
+            channel=Channel.CLI,
+            protocol_id="P@00000001",
+            pack="m-demo",
+        ),
+        human,
+    )
+    other_event = project.events.make(
+        "extraction.resolved",
+        ExtractionResolved(
+            work_id="rf:000000000002",
+            row_key="rk_0123456789ac",
+            field=None,
+            choice="b",
+            reason="ok",
+            channel=Channel.CLI,
+            protocol_id="P@00000001",
+            pack=None,
+        ),
+        human,
+    )
+    project.record([miner_event, other_event])
+
+    calls = 0
+
+    def counting_read_typed(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        return real_read_typed(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(reader, "read_typed", counting_read_typed)
+    with call_memo.entering():
+        first = gates._miner_resolutions(project)
+        second = gates._miner_resolutions(project)
+    assert first == {miner_event.id}
+    assert second == {miner_event.id}
+    assert calls == 1
+
+
+def test_gate_acts_resolves_protocol_without_per_row_protocol_at(
+    project: Project, human: Actor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory.services import gates
+
+    first_pid = amend_gate_policies(project, human, [])
+    e1 = project.events.make(
+        "screening.pass_joined",
+        PassJoined(pass_label=PassLabel.A, actor_kind="human", session=human.session),
+        human,
+    )
+    project.record([e1])
+    second_pid = amend_gate_policies(project, human, [])
+    e2 = project.events.make(
+        "screening.pass_joined",
+        PassJoined(pass_label=PassLabel.B, actor_kind="human", session=human.session),
+        human,
+    )
+    project.record([e2])
+
+    expected_first = protocol_at(project, e1.id)
+    expected_second = protocol_at(project, e2.id)
+    assert expected_first == first_pid
+    assert expected_second == second_pid
+
+    def fail_protocol_at(*_args: object, **_kwargs: object) -> str | None:
+        raise AssertionError("protocol_at should not be called per row inside gate_acts")
+
+    monkeypatch.setattr(gates, "protocol_at", fail_protocol_at)
+    acts = list(gate_acts(project, "screening.pass_join"))
+    assert [(a.event_id, a.protocol_id) for a in acts] == [
+        (e1.id, expected_first),
+        (e2.id, expected_second),
+    ]

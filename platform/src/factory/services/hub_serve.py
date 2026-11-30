@@ -33,16 +33,21 @@ Invariants:
 
 from __future__ import annotations
 
+import ast
+import contextlib
 import gzip
 import hashlib
+import inspect
 import json
 import logging
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import zipfile
@@ -182,18 +187,296 @@ def asset(name: str, version: str | None) -> Asset | None:
 
 @lru_cache(maxsize=1)
 def code_hash() -> str:
-    """Hash of the hub services and the served assets; read once per process."""
-    digest = hashlib.sha256(hub_ui.asset_version().encode())
+    """Hash of the hub services; read once per process."""
+    digest = hashlib.sha256()
     here = Path(__file__).parent
     for path in sorted(here.glob("hub_*.py")):
         digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()[:16]
 
 
+_PKG_ROOT: Final = Path(__file__).resolve().parent.parent
+_HUB_BUILD_MOD: Final = "factory.services.hub_build"
+_PAYLOAD_CODE_LOCK = threading.Lock()
+_FILE_IMPORTS_CACHE: dict[tuple[Path, str, bool], tuple[int, int, tuple[str, ...]]] = {}
+_FILE_DIGEST_CACHE: dict[Path, tuple[int, int, bytes]] = {}
+_PAYLOAD_CODE_CACHE: dict[tuple[str, object], tuple[tuple[tuple[Path, int, int], ...], str]] = {}
+
+
+def _module_path(mod_name: str) -> Path | None:
+    """Path to a `factory.*` Python source file under `_PKG_ROOT` (excluding `hub_ui/` assets)."""
+    parts = mod_name.split(".")
+    if not parts or parts[0] != "factory":
+        return None
+    if len(parts) >= 2 and parts[1] == "hub_ui":
+        return None
+    if len(parts) == 1:
+        cand = _PKG_ROOT / "__init__.py"
+        return cand if cand.is_file() else None
+    file_cand = _PKG_ROOT.joinpath(*parts[1:]).with_suffix(".py")
+    if file_cand.is_file():
+        return file_cand
+    pkg_cand = _PKG_ROOT.joinpath(*parts[1:], "__init__.py")
+    return pkg_cand if pkg_cand.is_file() else None
+
+
+def _is_type_checking_if(node: ast.AST) -> bool:
+    if not isinstance(node, ast.If):
+        return False
+    test = node.test
+    if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+        return True
+    return (
+        isinstance(test, ast.Attribute)
+        and isinstance(test.value, ast.Name)
+        and test.value.id == "typing"
+        and test.attr == "TYPE_CHECKING"
+    )
+
+
+def _iter_runtime_nodes(root: ast.AST) -> list[ast.AST]:
+    """AST nodes under `root`, skipping `if TYPE_CHECKING:` branches."""
+    out: list[ast.AST] = []
+    stack: list[ast.AST] = [root]
+    while stack:
+        node = stack.pop()
+        out.append(node)
+        if _is_type_checking_if(node):
+            assert isinstance(node, ast.If)
+            stack.extend(node.orelse)
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return out
+
+
+def _resolve_import_from(node: ast.ImportFrom, cur_mod: str, is_pkg: bool) -> list[str]:
+    if node.level > 0:
+        parts = cur_mod.split(".")
+        pkg_parts = parts if is_pkg else parts[:-1]
+        up = node.level - 1
+        if up > len(pkg_parts):
+            return []
+        base_parts = pkg_parts[: len(pkg_parts) - up]
+        mod_parts = node.module.split(".") if node.module else []
+        target = ".".join([*base_parts, *mod_parts])
+    else:
+        target = node.module or ""
+    if target != "factory" and not target.startswith("factory."):
+        return []
+    found: list[str] = []
+    if _module_path(target) is not None:
+        found.append(target)
+    for alias in node.names:
+        if alias.name != "*":
+            sub = f"{target}.{alias.name}"
+            if _module_path(sub) is not None:
+                found.append(sub)
+    return found
+
+
+def _extract_factory_imports(tree: ast.AST, cur_mod: str, is_pkg: bool) -> set[str]:
+    out: set[str] = set()
+    for node in _iter_runtime_nodes(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if (alias.name == "factory" or alias.name.startswith("factory.")) and _module_path(
+                    alias.name
+                ) is not None:
+                    out.add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            out.update(_resolve_import_from(node, cur_mod, is_pkg))
+    return out
+
+
+def _hub_build_seeds(fn_name: str, hub_build_path: Path) -> set[str]:
+    """`factory.*` modules reachable from `hub_build.<fn_name>` without pulling in unrelated
+    `hub_*` builders imported at the top of `hub_build.py`."""
+    tree = ast.parse(hub_build_path.read_text(encoding="utf-8"))
+    aliases: dict[str, set[str]] = {}
+    top_defs: dict[str, ast.FunctionDef] = {}
+    ctx_defs: dict[str, ast.FunctionDef] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if alias.name == "factory" or alias.name.startswith("factory."):
+                    key = alias.asname or alias.name.split(".")[0]
+                    aliases.setdefault(key, set()).add(alias.name)
+        elif isinstance(stmt, ast.ImportFrom):
+            resolved = _resolve_import_from(stmt, _HUB_BUILD_MOD, False)
+            mod = stmt.module or ""
+            if mod == "factory" or mod.startswith("factory."):
+                for alias in stmt.names:
+                    key = alias.asname or alias.name
+                    sub = f"{mod}.{alias.name}"
+                    if _module_path(sub) is not None:
+                        aliases.setdefault(key, set()).add(sub)
+                    elif _module_path(mod) is not None:
+                        aliases.setdefault(key, set()).add(mod)
+            else:
+                for m in resolved:
+                    aliases.setdefault(m.rsplit(".", 1)[-1], set()).add(m)
+        elif isinstance(stmt, ast.FunctionDef):
+            top_defs[stmt.name] = stmt
+        elif isinstance(stmt, ast.ClassDef) and stmt.name == "HubContext":
+            for item in stmt.body:
+                if isinstance(item, ast.FunctionDef):
+                    ctx_defs[item.name] = item
+
+    seeds: set[str] = set()
+    visited_defs: set[tuple[str, str]] = set()
+    todo_defs: list[tuple[str, str]] = [("top", fn_name)]
+    while todo_defs:
+        kind, name = todo_defs.pop()
+        if (kind, name) in visited_defs:
+            continue
+        visited_defs.add((kind, name))
+        node = top_defs.get(name) if kind == "top" else ctx_defs.get(name)
+        if node is None:
+            continue
+        seeds.update(_extract_factory_imports(node, _HUB_BUILD_MOD, False))
+        for child in _iter_runtime_nodes(node):
+            if isinstance(child, ast.Name):
+                if child.id in aliases:
+                    seeds.update(aliases[child.id])
+                if child.id in top_defs and ("top", child.id) not in visited_defs:
+                    todo_defs.append(("top", child.id))
+            elif isinstance(child, ast.Attribute) and child.attr in ctx_defs:
+                if ("ctx", child.attr) not in visited_defs:
+                    todo_defs.append(("ctx", child.attr))
+            elif (
+                isinstance(child, ast.Constant)
+                and isinstance(child.value, str)
+                and child.value.startswith("factory.")
+                and _module_path(child.value) is not None
+            ):
+                seeds.add(child.value)
+    return seeds
+
+
+def _file_imports(path: Path, cur_mod: str, is_pkg: bool) -> tuple[str, ...]:
+    """Direct `factory.*` imports of `path`, cached by `(mtime_ns, size)`."""
+    try:
+        st = path.stat()
+    except OSError:
+        return ()
+    key = (path, cur_mod, is_pkg)
+    with _PAYLOAD_CODE_LOCK:
+        cached = _FILE_IMPORTS_CACHE.get(key)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        deps = tuple(sorted(_extract_factory_imports(tree, cur_mod, is_pkg)))
+    except (OSError, SyntaxError):
+        return ()
+    with _PAYLOAD_CODE_LOCK:
+        _FILE_IMPORTS_CACHE[key] = (st.st_mtime_ns, st.st_size, deps)
+    return deps
+
+
+def _file_stamp_and_digest(path: Path) -> tuple[int, int, bytes] | None:
+    """`(mtime_ns, size, sha256_digest)` of `path`, cached by `(mtime_ns, size)`."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    with _PAYLOAD_CODE_LOCK:
+        cached = _FILE_DIGEST_CACHE.get(path)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    entry = (st.st_mtime_ns, st.st_size, hashlib.sha256(raw).digest())
+    with _PAYLOAD_CODE_LOCK:
+        _FILE_DIGEST_CACHE[path] = entry
+    return entry
+
+
+def _reachable_files(fn: Callable[..., Any]) -> set[Path]:
+    """Every `factory.*` Python file reachable from `fn`, plus `hub_build.py` itself."""
+    hub_build_path = _module_path(_HUB_BUILD_MOD)
+    if hub_build_path is None:
+        return set()
+    home = getattr(fn, "__module__", "") or ""
+    if home == _HUB_BUILD_MOD:
+        todo = _hub_build_seeds(getattr(fn, "__name__", ""), hub_build_path)
+    else:
+        todo = {home}
+        try:
+            src_tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+            todo.update(_extract_factory_imports(src_tree, home, False))
+        except (OSError, TypeError, SyntaxError):
+            pass
+
+    visited_mods: set[str] = {_HUB_BUILD_MOD}
+    visited_paths: set[Path] = {hub_build_path}
+    while todo:
+        mod = todo.pop()
+        if mod in visited_mods:
+            continue
+        path = _module_path(mod)
+        if path is None:
+            continue
+        visited_mods.add(mod)
+        visited_paths.add(path)
+        is_pkg = path.name == "__init__.py"
+        todo.update(_file_imports(path, mod, is_pkg))
+    return visited_paths
+
+
+def _stamps_match(stamps: tuple[tuple[Path, int, int], ...]) -> bool:
+    for path, mtime_ns, size in stamps:
+        try:
+            st = path.stat()
+        except OSError:
+            return False
+        if st.st_mtime_ns != mtime_ns or st.st_size != size:
+            return False
+    return True
+
+
+def payload_code_hash(name: str) -> str:
+    """Hash of `hub_build.py` and the `factory.*` Python modules reachable from payload `name`'s
+    builder (excluding `hub_ui/` static assets). Cached by `(mtime_ns, size)` of visited files."""
+    target = "mining" if name == GRIDS or name.startswith(hub_mining.GRID_PREFIX) else name
+    fn = hub_build.BUILDERS.get(target)
+    if fn is None:
+        return code_hash()
+    home = getattr(fn, "__module__", "") or ""
+    if not home.startswith("factory."):
+        return code_hash()
+    key: tuple[str, object] = (target, fn)
+    with _PAYLOAD_CODE_LOCK:
+        cached = _PAYLOAD_CODE_CACHE.get(key)
+        if cached is not None:
+            stamps, digest = cached
+            if _stamps_match(stamps):
+                return digest
+    visited_paths = _reachable_files(fn)
+    if not visited_paths:
+        return code_hash()
+    stamps_list: list[tuple[Path, int, int]] = []
+    hasher = hashlib.sha256()
+    for path in sorted(visited_paths):
+        entry = _file_stamp_and_digest(path)
+        if entry is None:
+            return code_hash()
+        mtime_ns, size, file_digest = entry
+        stamps_list.append((path, mtime_ns, size))
+        rel = path.relative_to(_PKG_ROOT).as_posix()
+        hasher.update(rel.encode() + b"\0" + file_digest + b"\0")
+    digest = hasher.hexdigest()[:16]
+    with _PAYLOAD_CODE_LOCK:
+        _PAYLOAD_CODE_CACHE[key] = (tuple(stamps_list), digest)
+    return digest
+
+
 def fingerprint(project: Project, name: str | None = None) -> str:
     """The version of payload `name`: the head of the event types it reads (`hub_build.reads`) and
-    the hub code; for a payload in `hub_build.PAYLOAD_EVENTS` the technique code too. `None` is
-    every event.
+    its reachable hub/service code; for a payload in `hub_build.PAYLOAD_EVENTS` the technique code
+    too. `None` is every event.
 
     Reads the projected index (`type_counts`), not the log files: every writer projects on write,
     so the index is current whenever an event has landed."""
@@ -202,16 +485,17 @@ def fingerprint(project: Project, name: str | None = None) -> str:
 
 def _fingerprint_of(counts: TypeCounts, name: str | None) -> str:
     """`fingerprint` from event type counts already read."""
+    code = code_hash() if name is None else payload_code_hash(name)
     if name in hub_build.PAYLOAD_EVENTS:
         raw = (
-            f"events:{hub_landscape.event_key(counts)}|code:{code_hash()}"
+            f"events:{hub_landscape.event_key(counts)}|code:{code}"
             f"|technique:{hub_landscape.code_stamp()}"
         )
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
     hits = [v for t, v in counts.items() if name is None or hub_build.reads(name, t)]
     total = sum(n for n, _ in hits)
     last = max((m for _, m in hits), default="")
-    raw = f"events:{total}:{last}|code:{code_hash()}"
+    raw = f"events:{total}:{last}|code:{code}"
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
@@ -335,10 +619,167 @@ def _spawn_subprocess(
     return code, "\n".join(lines[-12:])
 
 
+def worker_command(project: Project, cache_dir: Path, idle: float) -> list[str]:
+    """The persistent warm worker child command (`factory hub worker`)."""
+    return [
+        "nice",
+        "-n",
+        str(BUILD_NICE),
+        sys.executable,
+        "-c",
+        "from factory.cli.main import app; app()",
+        "--root",
+        str(project.settings.root),
+        "hub",
+        "worker",
+        project.paths.slug,
+        "--out",
+        str(cache_dir),
+        "--idle",
+        f"{idle:.1f}",
+    ]
+
+
+def _spawn_default_worker(
+    project: Project, names: Sequence[str], out: Path, poll: Callable[[], None]
+) -> tuple[int, str]:
+    """Default `spawn_builder`; `PayloadService` uses `_WarmWorker` when this is active."""
+    return _spawn_subprocess(project, names, out, poll)
+
+
 spawn_builder: Callable[[Project, Sequence[str], Path, Callable[[], None]], tuple[int, str]] = (
-    _spawn_subprocess
+    _spawn_default_worker
 )
-"""Runs one build child; replaced in tests by an in-process build."""
+"""Runs one build child; replaced in tests by an in-process build or `_spawn_subprocess`."""
+
+
+class _WarmWorker:
+    """Persistent `factory hub worker` child process for one `PayloadService`."""
+
+    def __init__(self, project: Project, cache_dir: Path) -> None:
+        self._project = project
+        self._cache_dir = cache_dir
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._log_path = cache_dir / "worker.log"
+        self._code_stamp: tuple[tuple[str, str], ...] | None = None
+
+    @staticmethod
+    def _current_stamp() -> tuple[tuple[str, str], ...]:
+        return tuple((name, payload_code_hash(name)) for name in sorted(hub_build.BUILDERS))
+
+    def _log_tail(self) -> str:
+        try:
+            text = self._log_path.read_text(encoding="utf-8", errors="replace").strip()
+            lines = text.splitlines()
+        except OSError:
+            return ""
+        return "\n".join(lines[-12:])
+
+    def close(self, *, kill: bool = False) -> None:
+        with self._lock:
+            self._close_locked(kill=kill)
+
+    def _close_locked(self, *, kill: bool = False) -> None:
+        proc = self._proc
+        self._proc = None
+        self._code_stamp = None
+        if proc is None:
+            return
+        _LIVE.discard(proc)
+        with contextlib.suppress(OSError):
+            if proc.stdin is not None:
+                proc.stdin.close()
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                if kill:
+                    proc.kill()
+                else:
+                    proc.terminate()
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=2.0)
+            if proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+        with contextlib.suppress(OSError):
+            if proc.stdout is not None:
+                proc.stdout.close()
+
+    def _ensure_proc(self, stamp: tuple[tuple[str, str], ...]) -> subprocess.Popen[bytes]:
+        if self._proc is not None and (self._proc.poll() is not None or self._code_stamp != stamp):
+            self._close_locked()
+        if self._proc is None:
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
+            cmd = worker_command(self._project, self._cache_dir, max(LINGER + 5.0, 5.0))
+            with self._log_path.open("wb") as sink:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=sink,
+                )
+            _LIVE.add(proc)
+            self._proc = proc
+            self._code_stamp = stamp
+        return self._proc
+
+    def run(self, names: Sequence[str], out: Path, poll: Callable[[], None]) -> tuple[int, str]:
+        req = (json.dumps({"names": list(names), "out": str(out)}) + "\n").encode("utf-8")
+        for attempt in range(2):
+            stamp = self._current_stamp()
+            try:
+                with self._lock:
+                    proc = self._ensure_proc(stamp)
+                    assert proc.stdin is not None and proc.stdout is not None
+                    proc.stdin.write(req)
+                    proc.stdin.flush()
+            except OSError as exc:
+                with self._lock:
+                    self._close_locked(kill=True)
+                if attempt == 0:
+                    continue
+                return -1, f"could not start: {exc}"
+            started = time.monotonic()
+            line = b""
+            assert proc.stdout is not None
+            while True:
+                ready, _, _ = select.select([proc.stdout], [], [], POLL_SECONDS)
+                if ready:
+                    line = proc.stdout.readline()
+                    break
+                poll()
+                if proc.poll() is not None:
+                    line = proc.stdout.readline()
+                    break
+                if time.monotonic() - started > CHILD_TIMEOUT:
+                    with self._lock:
+                        self._close_locked(kill=True)
+                    return -1, f"stopped after {CHILD_TIMEOUT:.0f} s"
+            if not line:
+                rc = proc.poll()
+                if rc is None:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        rc = proc.wait(timeout=2.0)
+                tail = self._log_tail()
+                with self._lock:
+                    self._close_locked()
+                if attempt == 0 and (rc == 0 or rc is None):
+                    continue
+                return (rc if rc is not None and rc != 0 else -1), tail
+            try:
+                resp = json.loads(line.decode("utf-8"))
+            except ValueError:
+                tail = self._log_tail()
+                with self._lock:
+                    self._close_locked(kill=True)
+                return -1, tail or line.decode("utf-8", errors="replace").strip()
+            if resp.get("ok"):
+                return 0, ""
+            errors = resp.get("errors") or {}
+            detail = "\n".join(f"{k}: {v}" for k, v in errors.items())
+            return 1, detail or self._log_tail()
+        return -1, "worker failed"
 
 
 def accepts_gzip(header: str | None) -> bool:
@@ -353,10 +794,17 @@ def accepts_gzip(header: str | None) -> bool:
 class PayloadService:
     """One project's payload cache and its on-demand builder (see the module docstring)."""
 
-    def __init__(self, project: Project, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        project: Project,
+        clock: Callable[[], float] = time.monotonic,
+        build_gate: threading.Semaphore | None = None,
+    ) -> None:
         self._project = project
         self._clock = clock
+        self._build_gate = build_gate
         self._dir = site_dir(project) / CACHE_DIR / "data"
+        self._warm = _WarmWorker(project, self._dir.parent)
         self._cond = threading.Condition()
         self._queue: list[str] = []
         self._current: str | None = None
@@ -517,6 +965,7 @@ class PayloadService:
     def stop(self) -> None:
         """Stop the fingerprint watch and end the build child, if one is running."""
         self._stop.set()
+        self._warm.close()
         stop_children()
 
     def _watch(self) -> None:
@@ -605,44 +1054,51 @@ class PayloadService:
         return True
 
     def _build_batch(self, batch: list[str]) -> None:
-        # fingerprints are taken first: an event landing meanwhile reads as stale
-        fps = {n: fingerprint(self._project, key_of(n)) for n in batch}
-        self._dir.mkdir(parents=True, exist_ok=True)
-        out = Path(tempfile.mkdtemp(prefix="build-", dir=self._dir.parent))
-        done: set[str] = set()
+        gate = contextlib.nullcontext() if self._build_gate is None else self._build_gate
+        with gate:
+            # fingerprints are taken first: an event landing meanwhile reads as stale
+            fps = {n: fingerprint(self._project, key_of(n)) for n in batch}
+            self._dir.mkdir(parents=True, exist_ok=True)
+            out = Path(tempfile.mkdtemp(prefix="build-", dir=self._dir.parent))
+            done: set[str] = set()
 
-        def install() -> None:
-            for name in batch:
-                if name in done:
-                    continue
-                if name == GRIDS:
-                    for found in sorted((out / "data").glob("grid-*.json")):
-                        if self._install(out, found.stem, fps[GRIDS]):
-                            done.add(GRIDS)
-                elif self._install(out, name, fps[name]):
-                    done.add(name)
+            def install() -> None:
+                for name in batch:
+                    if name in done:
+                        continue
+                    if name == GRIDS:
+                        for found in sorted((out / "data").glob("grid-*.json")):
+                            if self._install(out, found.stem, fps[GRIDS]):
+                                done.add(GRIDS)
+                    elif self._install(out, name, fps[name]):
+                        done.add(name)
 
-        try:
-            (out / "data").mkdir()
-            only = ["grid" if n == GRIDS else n for n in batch]
-            code, tail = spawn_builder(self._project, only, out, install)
-            install()
-            missing = [n for n in batch if n not in done]
-            if missing:
-                _LOG.error(
-                    "hub payload child exited %s; no payload for %s; last output:\n%s",
-                    code,
-                    ", ".join(missing),
-                    tail,
-                )
-            with self._cond:
-                for name in missing:
-                    if code == 0 and name.startswith(hub_mining.GRID_PREFIX):
-                        self._unknown[name] = fps[name]  # the child built the rest: no such grid
-                    elif code != 0 or name != GRIDS:
-                        self._failed[name] = (fps[name], self._clock())
-        finally:
-            shutil.rmtree(out, ignore_errors=True)
+            try:
+                (out / "data").mkdir()
+                only = ["grid" if n == GRIDS else n for n in batch]
+                if spawn_builder is _spawn_default_worker:
+                    code, tail = self._warm.run(only, out, install)
+                else:
+                    code, tail = spawn_builder(self._project, only, out, install)
+                install()
+                missing = [n for n in batch if n not in done]
+                if missing:
+                    _LOG.error(
+                        "hub payload child exited %s; no payload for %s; last output:\n%s",
+                        code,
+                        ", ".join(missing),
+                        tail,
+                    )
+                with self._cond:
+                    for name in missing:
+                        if code == 0 and name.startswith(hub_mining.GRID_PREFIX):
+                            self._unknown[name] = fps[
+                                name
+                            ]  # the child built the rest: no such grid
+                        elif code != 0 or name != GRIDS:
+                            self._failed[name] = (fps[name], self._clock())
+            finally:
+                shutil.rmtree(out, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- trace

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from bisect import bisect_left
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -49,6 +50,7 @@ from factory.modules.presets import Enforcement, preset, weaker
 from factory.quality.stats import audit_size, draw_uniform
 from factory.services import audit_core, passes
 from factory.services.access import gate_role_issues
+from factory.services.call_memo import memoised
 from factory.services.context import Project
 from factory.services.validation_profile import enforcement_for
 
@@ -69,23 +71,29 @@ _RESOLUTION_GATES = {"extraction.resolve": False, "mine.resolve": True}
 miner's (its `pack` is in the miner namespace). A gate sees only its own acts."""
 
 
+@memoised
 def _miner_resolutions(project: Project) -> set[str]:
     """The ids of the `extraction.resolved` events of registered miners, read from the log (the
     projection keeps the latest resolution per row, not every act). Empty, without reading the log,
     while no miner pass has opened: no miner resolution can exist then."""
-    from factory.events.reader import read_all  # the reader imports the catalog
+    from factory.events.reader import read_typed  # the reader imports the catalog
 
+    project.index.sync()
     with project.index.connect() as conn:
         opened = conn.execute(
             text("SELECT 1 FROM extraction_passes WHERE scope LIKE 'm-%' LIMIT 1")
         ).first()
-    if opened is None:
+        if opened is None:
+            return set()
+        has_resolved = conn.execute(
+            text("SELECT 1 FROM events WHERE type = 'extraction.resolved' LIMIT 1")
+        ).first()
+    if has_resolved is None:
         return set()
     return {
         event.id
-        for event in read_all(project.paths.events_dir, project.catalog)
-        if event.type == "extraction.resolved"
-        and isinstance(event.payload.get("pack"), str)
+        for event in read_typed(project.paths.events_dir, project.catalog, ("extraction.resolved",))
+        if isinstance(event.payload.get("pack"), str)
         and re.fullmatch(MINER_NAME_RE, str(event.payload["pack"])) is not None
     }
 
@@ -279,16 +287,19 @@ def gate_acts(project: Project, gate_id: str) -> Iterator[GateAct]:
                 ),
                 {f"t{i}": t for i, t in enumerate(types)},
             ).all()
+        proto_rows = conn.execute(
+            text("SELECT event_id, protocol_id FROM protocols ORDER BY event_id")
+        ).all()
+    proto_events = [str(r[0]) for r in proto_rows]
+    proto_ids = [str(r[1]) for r in proto_rows]
     miner_acts = _miner_resolutions(project) if gate_id in _RESOLUTION_GATES else set()
     for event_id, kind, session in rows:
-        if (
-            gate_id in _RESOLUTION_GATES
-            and (str(event_id) in miner_acts) != _RESOLUTION_GATES[gate_id]
-        ):
+        eid = str(event_id)
+        if gate_id in _RESOLUTION_GATES and (eid in miner_acts) != _RESOLUTION_GATES[gate_id]:
             continue
-        yield GateAct(
-            gate_id, str(event_id), str(kind), str(session), protocol_at(project, str(event_id))
-        )
+        pos = bisect_left(proto_events, eid)
+        proto = None if pos == 0 else proto_ids[pos - 1]
+        yield GateAct(gate_id, eid, str(kind), str(session), proto)
 
 
 def as_autonomy_acts(project: Project, gate_ids: tuple[str, ...]) -> Iterator[AutonomyAct]:

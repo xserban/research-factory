@@ -21,7 +21,14 @@ from factory.services.call_memo import memoised
 from factory.services.context import Project
 from factory.services.dedup_cascade import CascadeMerge, dedup, merge_works
 from factory.services.progress import track
-from factory.services.search import corpus_size, list_works
+from factory.services.search import (
+    ProvenanceStub,
+    WorkStub,
+    corpus_size,
+    list_work_stubs,
+    list_works,
+    works_by_ids,
+)
 
 
 class DedupSummary(StrictModel):
@@ -278,6 +285,35 @@ def canonical_works(project: Project) -> list[Work]:
     covered = {wid for ids in members for wid in ids}
     rest = [work for wid, work in works.items() if wid not in covered]
     return sorted([*merged, *rest], key=lambda work: work.id)
+
+
+@memoised
+def canonical_work_stubs(project: Project) -> list[WorkStub]:
+    """Lightweight canonical corpus stubs, hydrating full `Work` models only for merged works."""
+    stubs = {w.id: w for w in list_work_stubs(project)}
+    merges = active_merges(project)
+    members = [(merge.primary, *merge.absorbed) for merge in merges]
+    covered = {wid for ids in members for wid in ids}
+    merged_inputs = {w.id: w for w in works_by_ids(project, sorted(covered))} if covered else {}
+    merged_stubs: list[WorkStub] = []
+    for ids in members:
+        group = [merged_inputs[wid] for wid in ids if wid in merged_inputs]
+        if not group:
+            continue
+        merged = merge_works(group)
+        merged_stubs.append(
+            WorkStub(
+                id=merged.id,
+                title=merged.title,
+                year=merged.dates.year,
+                provenance=tuple(
+                    ProvenanceStub(p.source, p.run_id, p.query_id, p.method)
+                    for p in merged.provenance
+                ),
+            )
+        )
+    rest_stubs = [stub for wid, stub in stubs.items() if wid not in covered]
+    return sorted([*merged_stubs, *rest_stubs], key=lambda w: w.id)
 
 
 def alias_keys(project: Project, work_ids: Sequence[str]) -> dict[str, list[tuple[str, str]]]:

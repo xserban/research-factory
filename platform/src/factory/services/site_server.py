@@ -1263,7 +1263,13 @@ class Slot:
     advance gate and resume runner. A write for one project never takes another's lock."""
 
     def __init__(
-        self, project: Project, *, min_gap: float, eager: bool = False, child_builds: bool = False
+        self,
+        project: Project,
+        *,
+        min_gap: float,
+        eager: bool = False,
+        child_builds: bool = False,
+        build_gate: threading.Semaphore | None = None,
     ) -> None:
         self.project = project
         self.slug = project.paths.slug
@@ -1277,14 +1283,16 @@ class Slot:
         self.write_lock = threading.Lock()
         self.advance_gate = threading.Lock()
         self.resumer = ResumeRunner()
-        self.ui = hub_serve.PayloadService(project)
+        self.ui = hub_serve.PayloadService(project, build_gate=build_gate)
         """The hub v2 payload cache and its on-demand builder (served at `/ui/`)."""
 
-    def prepare(self) -> None:
-        """Write the project's hub page, so a served project is never without its hub."""
+    def prepare(self, *, prewarm: bool = True, render_classic: bool = True) -> None:
+        """Write the project's hub page and prewarm hub v2 payloads when requested."""
         self.root.mkdir(parents=True, exist_ok=True)
-        site_service.render_hub(self.project)
-        self.ui.prewarm()  # queues every hub v2 payload; a no-op when FACTORY_HUB_PREWARM=0
+        if render_classic:
+            site_service.render_hub(self.project)
+        if prewarm:
+            self.ui.prewarm()  # queues every hub v2 payload; a no-op when FACTORY_HUB_PREWARM=0
 
 
 class Mount(NamedTuple):
@@ -1457,6 +1465,11 @@ def _handler_class(
                 return
             if mount.prefix and url in ("/", "/index.html"):
                 hub = slot.root / "index.html"
+                if not hub.is_file():
+                    with slot.write_lock:
+                        if not hub.is_file():
+                            slot.root.mkdir(parents=True, exist_ok=True)
+                            site_service.render_hub(slot.project)
                 if hub.is_file():
                     text = hub.read_text(encoding="utf-8")
                     self._html(text.replace("</body>", PORTAL_LINK + "</body>", 1))
@@ -2012,6 +2025,7 @@ class MainHub:
         feed_every: float = FEED_CHECK_EVERY,
         create: Callable[[object, object, object], site_create.Created] | None = None,
         factory_feed: FactoryFeedEnv | None = None,
+        max_concurrent_builds: int = 1,
     ) -> None:
         self.feed = feed
         self._factory_feed = factory_feed
@@ -2028,6 +2042,7 @@ class MainHub:
         self._background = background
         self._eager = eager
         self._child_builds = child_builds
+        self._build_gate = threading.Semaphore(max_concurrent_builds)
         self._slots: dict[str, Slot] = {}
         self._lock = threading.Lock()
         self._warm_stop = threading.Event()
@@ -2060,8 +2075,9 @@ class MainHub:
                 min_gap=self._min_gap,
                 eager=self._eager,
                 child_builds=self._child_builds,
+                build_gate=self._build_gate,
             )
-            fresh.prepare()
+            fresh.prepare(prewarm=self._eager, render_classic=False)
             if self._background:
                 fresh.rebuilder.start()
             self._slots[slug] = fresh
@@ -2126,7 +2142,7 @@ class MainHub:
                     built=site_service.built_count(found.project)
                     if building
                     else sum(s.built for s in states),
-                    hub_ready=(found.root / "index.html").is_file(),
+                    hub_ready=True,
                     building=building,
                     activity=activity,
                     activity_end=today.isoformat(),

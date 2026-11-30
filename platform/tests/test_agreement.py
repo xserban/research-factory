@@ -678,3 +678,27 @@ def test_pass_b_missing_beyond_or_without_tolerance_still_blocks(
     with pytest.raises(FactoryValidationError):
         screen_agreement(project, agent)
     assert not passes_settled(project)
+
+
+def test_refuse_shared_uses_read_typed_not_read_all(
+    project: Project,
+    agent: Actor,
+    human: Actor,
+    mock_sources: SourcesFor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import factory.services.agreement as agreement_mod
+
+    protocol_id = _ready(project, agent, human, mock_sources)
+    for work in _ordinary(project):
+        _decide(project, agent, work, "A", "screening", "include", None, protocol_id)
+    for work in _b_queue(project):
+        _decide(project, agent, work, "B", "screening", "include", None, protocol_id)
+
+    def fail_read_all(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("read_all must not be called by _refuse_shared")
+
+    if hasattr(agreement_mod, "read_all"):
+        monkeypatch.setattr(agreement_mod, "read_all", fail_read_all)
+    result = screen_agreement(project, agent)
+    assert result.n_dual > 0

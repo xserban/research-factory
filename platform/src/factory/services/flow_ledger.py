@@ -17,6 +17,7 @@ from pydantic import Field
 from factory.model.base import StrictModel
 from factory.model.protocol import ScreeningStage
 from factory.model.work import ProvenanceMethod, Work
+from factory.services import call_memo
 from factory.services.agreement import (
     Outcome,
     cannot_assess_open,
@@ -24,11 +25,11 @@ from factory.services.agreement import (
     final_outcomes,
 )
 from factory.services.context import Project
-from factory.services.dedup import active_merges, canonical_works
+from factory.services.dedup import active_merges, canonical_work_stubs
 from factory.services.fulltext_screening import fulltext_queue
 from factory.services.fulltext_status import fulltext_status
 from factory.services.prisma import UNCONVERTED, UNSPECIFIED, full_text_boxes, prisma_flow
-from factory.services.search import list_works
+from factory.services.search import WorkStub, list_work_stubs
 
 OTHER_GROUP = "other"
 TOTAL = "total"
@@ -117,7 +118,7 @@ def source_group(database_sources: Collection[str]) -> str:
     return "+".join(sources)
 
 
-def _group_of(work: Work) -> str:
+def _group_of(work: Work | WorkStub) -> str:
     return source_group(
         {p.source for p in work.provenance if p.method is ProvenanceMethod.DATABASE}
     )
@@ -125,76 +126,76 @@ def _group_of(work: Work) -> str:
 
 def flow_ledger(project: Project) -> list[LedgerRow]:
     """One row per canonical work and per absorbed duplicate, sorted by work id."""
-    project.index.sync()
-    raw = {work.id: work for work in list_works(project)}
-    canonical = {work.id: work for work in canonical_works(project)}
-    merges = active_merges(project)
-    absorbed_by = {a: (m.primary, m.rule) for m in merges for a in m.absorbed}
-    ta = final_outcomes(project)
-    ta_criteria = exclusion_criteria(project)
+    with project.index.frozen_sync(), call_memo.entering():
+        raw = {work.id: work for work in list_work_stubs(project)}
+        canonical = {work.id: work for work in canonical_work_stubs(project)}
+        merges = active_merges(project)
+        absorbed_by = {a: (m.primary, m.rule) for m in merges for a in m.absorbed}
+        ta = final_outcomes(project)
+        ta_criteria = exclusion_criteria(project)
 
-    boxes = full_text_boxes(project)
-    queue = fulltext_queue(project)
-    eligible = {e.work_id for e in queue.eligible}
-    promoted = eligible | set(queue.not_retrieved)
-    states = {entry.work_id: entry for entry in fulltext_status(project).works}
-    ft = ScreeningStage.FULL_TEXT
-    ft_outcomes = final_outcomes(project, stage=ft) if boxes.stage_run else {}
-    ft_criteria = exclusion_criteria(project, stage=ft) if boxes.stage_run else {}
-    unresolved = set(cannot_assess_open(project, stage=ft)) if boxes.stage_run else set()
+        boxes = full_text_boxes(project)
+        queue = fulltext_queue(project)
+        eligible = {e.work_id for e in queue.eligible}
+        promoted = eligible | set(queue.not_retrieved)
+        states = {entry.work_id: entry for entry in fulltext_status(project).works}
+        ft = ScreeningStage.FULL_TEXT
+        ft_outcomes = final_outcomes(project, stage=ft) if boxes.stage_run else {}
+        ft_criteria = exclusion_criteria(project, stage=ft) if boxes.stage_run else {}
+        unresolved = set(cannot_assess_open(project, stage=ft)) if boxes.stage_run else set()
 
-    rows: list[LedgerRow] = []
-    for work_id in sorted(set(canonical) | set(absorbed_by) | promoted):
-        work = canonical.get(work_id) or raw.get(work_id)
-        if work is None:
-            raise LookupError(f"work {work_id} is merged or promoted but has no work record")
-        primary, rule = absorbed_by.get(work_id, (None, None))
-        outcome = ta.get(work_id)
-        ft_state: FtState | None = None
-        reasons: list[str] = []
-        ft_outcome: Literal["included", "excluded", "pending", "awaiting"] | None = None
-        if work_id in promoted:
-            entry = states.get(work_id)
-            if work_id in eligible:
-                ft_state = "retrieved"
-            elif entry is None or entry.state == "unsought":
-                ft_state = "not-sought"
-            else:
-                ft_state = "attempted-failed"
-                if entry.state == "retrieved":  # a live document with no conversion
-                    reasons = [UNCONVERTED]
+        rows: list[LedgerRow] = []
+        for work_id in sorted(set(canonical) | set(absorbed_by) | promoted):
+            work = canonical.get(work_id) or raw.get(work_id)
+            if work is None:
+                raise LookupError(f"work {work_id} is merged or promoted but has no work record")
+            primary, rule = absorbed_by.get(work_id, (None, None))
+            outcome = ta.get(work_id)
+            ft_state: FtState | None = None
+            reasons: list[str] = []
+            ft_outcome: Literal["included", "excluded", "pending", "awaiting"] | None = None
+            if work_id in promoted:
+                entry = states.get(work_id)
+                if work_id in eligible:
+                    ft_state = "retrieved"
+                elif entry is None or entry.state == "unsought":
+                    ft_state = "not-sought"
                 else:
-                    reasons = sorted(f"{r.value}: {why}" for r, why in entry.reasons.items())
-            if work_id in eligible and boxes.stage_run:
-                if work_id in unresolved:
-                    ft_outcome = "awaiting"
-                else:
-                    got = ft_outcomes.get(work_id, Outcome.PENDING)
-                    ft_outcome = got.value
-        rows.append(
-            LedgerRow(
-                work_id=work_id,
-                title=work.title,
-                year=work.dates.year,
-                source_group=_group_of(work),
-                sources=sorted({p.source for p in work.provenance}),
-                query_ids=sorted({p.query_id for p in work.provenance}),
-                run_ids=sorted({p.run_id for p in work.provenance}),
-                canonical_id=primary,
-                merge_rule=rule,
-                ta_outcome=outcome,
-                ta_criterion=(ta_criteria.get(work_id) or UNSPECIFIED)
-                if outcome is Outcome.EXCLUDED
-                else None,
-                ft_state=ft_state,
-                ft_reasons=reasons,
-                ft_outcome=ft_outcome,
-                ft_criterion=(ft_criteria.get(work_id) or UNSPECIFIED)
-                if ft_outcome == "excluded"
-                else None,
+                    ft_state = "attempted-failed"
+                    if entry.state == "retrieved":  # a live document with no conversion
+                        reasons = [UNCONVERTED]
+                    else:
+                        reasons = sorted(f"{r.value}: {why}" for r, why in entry.reasons.items())
+                if work_id in eligible and boxes.stage_run:
+                    if work_id in unresolved:
+                        ft_outcome = "awaiting"
+                    else:
+                        got = ft_outcomes.get(work_id, Outcome.PENDING)
+                        ft_outcome = got.value
+            rows.append(
+                LedgerRow(
+                    work_id=work_id,
+                    title=work.title,
+                    year=work.year,
+                    source_group=_group_of(work),
+                    sources=sorted({p.source for p in work.provenance}),
+                    query_ids=sorted({p.query_id for p in work.provenance}),
+                    run_ids=sorted({p.run_id for p in work.provenance}),
+                    canonical_id=primary,
+                    merge_rule=rule,
+                    ta_outcome=outcome,
+                    ta_criterion=(ta_criteria.get(work_id) or UNSPECIFIED)
+                    if outcome is Outcome.EXCLUDED
+                    else None,
+                    ft_state=ft_state,
+                    ft_reasons=reasons,
+                    ft_outcome=ft_outcome,
+                    ft_criterion=(ft_criteria.get(work_id) or UNSPECIFIED)
+                    if ft_outcome == "excluded"
+                    else None,
+                )
             )
-        )
-    return rows
+        return rows
 
 
 def _bump(counts: dict[str, int], key: str) -> None:

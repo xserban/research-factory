@@ -414,6 +414,53 @@ def test_default_gate_closed_reads_a_later_human_act(project: Project, fake: Fak
     assert status.state == "waiting"
 
 
+def test_load_and_default_gate_closed_use_sql_fast_paths(
+    project: Project, fake: FakeRunner, human: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import factory.events.reader as reader
+    from factory.model.imports import ImportResolutionDecided
+    from factory.model.references import Decision
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("raw log scan should not run")
+
+    # _load returns None without calling read_typed when no conductor.started event exists.
+    with monkeypatch.context() as mp:
+        mp.setattr(conductor, "read_typed", boom)
+        mp.setattr(reader, "read_typed", boom)
+        assert conductor._load(project) is None
+
+    conductor.begin_conductor(project, plan("gather"))
+    conductor.advance(project, start_run=fake.start_run, pending=_idle, gate_closed=_open)
+    conductor.advance(project, start_run=fake.start_run, pending=_idle, escalate=lambda *_a: None)
+
+    # default_gate_closed uses SQL and never calls read_all.
+    monkeypatch.setattr(reader, "read_all", boom)
+    if hasattr(conductor, "read_all"):
+        monkeypatch.setattr(conductor, "read_all", boom)
+    assert not conductor.default_gate_closed(project, "gather", "import.resolution_confirm")
+    assert not conductor.default_gate_closed(project, "gather", "no.such_gate")
+
+    project.record(
+        [
+            project.events.make(
+                "import.resolution_decided",
+                ImportResolutionDecided(
+                    import_id=project.ids.new("imp"),
+                    ordinal=1,
+                    decision=Decision.REJECT,
+                    work_id=None,
+                    rationale="not a match",
+                    quotes=("a", "b"),
+                    confirmed_by="human",
+                ),
+                human,
+            )
+        ]
+    )
+    assert conductor.default_gate_closed(project, "gather", "import.resolution_confirm")
+
+
 # ------------------------------------------------------------------------------- role runs
 
 
