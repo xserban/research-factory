@@ -1,0 +1,170 @@
+"""The report of a paper review run (slice R, plans R-D and R-C).
+
+Declares: `paper_report`, `paper_report_text`.
+
+Invariants:
+- The report is derived from the projection alone and holds no text of the manuscript: findings by
+  severity and then location, a coverage block and the counts of the manuscript's verification
+  tables (R-C, no new event).
+- No score, no recommendation and no verdict on the manuscript (R-141). `severity` grades a finding.
+- Deterministic: findings sort by (severity rank, span start, span end, finding id), merged ids and
+  dropped ids sort, and the text is the model's JSON, so one log gives one byte string (R-132).
+- A synthesis never deletes a finding: kept findings are listed, merged ones sit under their
+  target, dropped ones are listed by id. Before a synthesis every finding is `pending`.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+
+from sqlalchemy import text
+
+from factory.model.manuscripts import CitationState
+from factory.model.paper_reviews import (
+    FindingKind,
+    PaperReport,
+    ReportCoverage,
+    ReportFinding,
+    ReportGrounding,
+    Severity,
+    SynthesisAction,
+)
+from factory.model.task import PAPER_REVIEW_SEGMENT_TASK_KIND, TaskStatus
+from factory.services.context import Project
+from factory.services.manuscript_report import manuscript_report
+from factory.services.manuscripts import citation_rows
+from factory.services.paper_reviews import list_segments, require_run
+
+_RANK = {Severity.CRITICAL: 0, Severity.MAJOR: 1, Severity.MINOR: 2}
+
+
+def _passes(project: Project, run_id: str) -> tuple[int, int]:
+    """The passes of the run done and open, from its tasks."""
+    with project.index.connect() as conn:
+        rows = conn.execute(
+            text("SELECT status, refs FROM tasks WHERE kind = :k AND refs LIKE :like"),
+            {"k": PAPER_REVIEW_SEGMENT_TASK_KIND, "like": f'%"{run_id}"%'},
+        ).all()
+    done = open_ = 0
+    for status, refs in rows:
+        try:
+            named = json.loads(str(refs))
+        except ValueError:
+            continue
+        if not named or named[0] != run_id:
+            continue
+        if status == TaskStatus.COMPLETED.value:
+            done += 1
+        else:
+            open_ += 1
+    return done, open_
+
+
+def paper_report(project: Project, run_id: str) -> PaperReport:
+    """The report of a run. Refused, with nothing written, for an unknown run (`run_id`)."""
+    project.index.sync()
+    run = require_run(project, run_id)
+    segments = list_segments(project, run_id)
+    labels = {s.segment_id: s.label for s in segments}
+    with project.index.connect() as conn:
+        found = conn.execute(
+            text(
+                "SELECT finding_id, segment_id, kind, severity, span_start, span_end, rationale, "
+                "fix FROM paper_findings WHERE run_id = :r ORDER BY finding_id"
+            ),
+            {"r": run_id},
+        ).all()
+        acted = conn.execute(
+            text(
+                'SELECT finding_id, action, "into", severity FROM paper_synthesis '
+                "WHERE run_id = :r ORDER BY finding_id"
+            ),
+            {"r": run_id},
+        ).all()
+        gaps_json = conn.execute(
+            text("SELECT gaps FROM paper_runs WHERE run_id = :r"), {"r": run_id}
+        ).scalar_one()
+    actions = {str(a[0]): (SynthesisAction(str(a[1])), a[2], a[3]) for a in acted}
+    synthesized = bool(actions)
+    merged_into: dict[str, list[str]] = {}
+    for fid, (kind_, into, _) in actions.items():
+        if kind_ is SynthesisAction.MERGE and into is not None:
+            merged_into.setdefault(str(into), []).append(fid)
+    listed: list[ReportFinding] = []
+    dropped: list[str] = []
+    n_merged = 0
+    for r in found:
+        fid = str(r[0])
+        action = actions.get(fid)
+        if action is not None and action[0] is SynthesisAction.DROP:
+            dropped.append(fid)
+            continue
+        if action is not None and action[0] is SynthesisAction.MERGE:
+            n_merged += 1
+            continue
+        regrade = action[2] if action is not None and action[2] is not None else None
+        listed.append(
+            ReportFinding(
+                finding_id=fid,
+                segment_id=str(r[1]),
+                segment_label=labels.get(str(r[1]), ""),
+                kind=FindingKind(str(r[2])),
+                severity=Severity(str(regrade if regrade is not None else r[3])),
+                span_start=int(r[4]),
+                span_end=int(r[5]),
+                rationale=str(r[6]),
+                fix=None if r[7] is None else str(r[7]),
+                status="kept" if action is not None else "pending",
+                merged=sorted(merged_into.get(fid, [])),
+            )
+        )
+    listed.sort(key=lambda f: (_RANK[f.severity], f.span_start, f.span_end, f.finding_id))
+    done, open_ = _passes(project, run_id)
+    gaps: list[tuple[int, int]] = (
+        [] if gaps_json is None else [(int(a), int(b)) for a, b in json.loads(str(gaps_json))]
+    )
+    kept = sum(1 for f in listed if f.status == "kept")
+    coverage = ReportCoverage(
+        segments=len(segments),
+        body_chars=run.body_chars,
+        covered=run.covered,
+        gaps=gaps,
+        passes_done=done,
+        passes_open=open_,
+        findings=len(found),
+        kept=kept,
+        merged=n_merged,
+        dropped=len(dropped),
+        pending=len(listed) - kept,
+    )
+    return PaperReport(
+        run_id=run_id,
+        manuscript_id=run.manuscript_id,
+        mode=run.mode,
+        horizon=run.horizon,
+        synthesized=synthesized,
+        findings=listed,
+        dropped=sorted(dropped),
+        coverage=coverage,
+        grounding=_grounding(project, run.manuscript_id),
+    )
+
+
+def _grounding(project: Project, manuscript_id: str) -> ReportGrounding:
+    """The manuscript's verification verdicts and unresolved citations, read from the tables
+    `manuscript_verify` and `resolve_citations` already fill."""
+    verdicts = manuscript_report(project, manuscript_id).verdicts
+    unresolved = sum(
+        1
+        for c in citation_rows(project, manuscript_id).values()
+        if c.state is CitationState.UNRESOLVED
+    )
+    return ReportGrounding(
+        verdicts=dict(sorted(Counter(verdicts).items())), unresolved_citations=unresolved
+    )
+
+
+def paper_report_text(project: Project, run_id: str) -> str:
+    """The report as JSON text, byte-identical for one log."""
+    return paper_report(project, run_id).model_dump_json(indent=2)

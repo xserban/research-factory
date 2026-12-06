@@ -270,3 +270,86 @@ class SynthesisRow(StrictModel):
     into: str | None
     severity: Severity | None
     rationale: str
+
+
+# --- Served and reported: derived, never stored. Only `SegmentText` holds manuscript text, as
+# data served to a reader; it is never written to an event. ---
+
+
+class PaperTask(StrictModel):
+    """A leased reviewer task: ids, tier, pass number and offsets, never text."""
+
+    task_id: str
+    run_id: str
+    manuscript_id: str
+    segment_id: str
+    tier: Tier
+    pass_no: int
+    start: int
+    end: int
+
+
+class SegmentText(StrictModel):
+    """Manuscript text served as data. `start` and `end` are the offsets of `text` in the stored
+    manuscript text, so a span a reviewer records is `start` plus a position in `text`."""
+
+    run_id: str
+    manuscript_id: str
+    segment_id: str | None
+    start: int
+    end: int
+    text: str
+
+
+class ReportFinding(StrictModel):
+    """A finding as the report lists it. `severity` is the one in force (the synthesis's regrade,
+    else the reviewer's); `merged` lists the findings folded into it; `status` is `kept` after a
+    synthesis, `pending` before one or for a finding it left out."""
+
+    finding_id: str
+    segment_id: str
+    segment_label: str
+    kind: FindingKind
+    severity: Severity
+    span_start: int
+    span_end: int
+    rationale: str
+    fix: str | None
+    status: str
+    merged: list[str]
+
+
+class ReportCoverage(StrictModel):
+    segments: int
+    body_chars: int | None
+    covered: int | None
+    gaps: list[tuple[int, int]]
+    passes_done: int
+    passes_open: int
+    findings: int
+    kept: int
+    merged: int
+    dropped: int
+    pending: int
+
+
+class ReportGrounding(StrictModel):
+    """Counts read from the manuscript verification tables (R-C): no new event."""
+
+    verdicts: dict[str, int]
+    unresolved_citations: int
+
+
+class PaperReport(StrictModel):
+    """Findings by severity then location, a coverage block and the grounding counts. No score, no
+    recommendation (R-141); the same log gives the same report byte for byte (R-132)."""
+
+    run_id: str
+    manuscript_id: str
+    mode: ReviewMode
+    horizon: str
+    synthesized: bool
+    findings: list[ReportFinding]
+    dropped: list[str]
+    coverage: ReportCoverage
+    grounding: ReportGrounding
