@@ -1,6 +1,6 @@
 # Slice R — Paper review engine
 
-Status: **Draft** (2026-12-06), not accepted. Backlog: IDEA-145. Rulings below are recommendations awaiting the researcher's confirmation. Decision numbers are not yet assigned.
+Status: **Draft** (2026-12-06), not accepted. Built, untested (2026-12-06): plans R-A to R-D, the wiring of R-E (CLI, MCP, check) and, in pipeline steps 1, 3 and 5 and ruling 6, ingest flags with human confirmation (`paper_review.confirmed`, R-144), the tier override (`paper_review.tier_set`), derived `reference` findings and the parse-problem line (`none recorded`: the manuscript service records no parse problems). Open: hub page, measurement (R-F), novelty queries. Backlog: IDEA-145. Rulings below are recommendations awaiting the researcher's confirmation. Decision numbers are not yet assigned.
 
 Builds on [00-system.md](00-system.md), [slice-7b-views-writing.md](slice-7b-views-writing.md) (external manuscripts, sentence verification, plan W-C), slices 1, 3a and the corpus search. Must satisfy [01-rigour.md](01-rigour.md) R-01, R-02, R-04, R-05, R-131 and the requirements proposed here.
 

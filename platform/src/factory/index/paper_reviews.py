@@ -11,6 +11,10 @@ this stays in the log and changes nothing (no service writes one, so it was writ
   yet and segment ids not used before.
 - A finding is folded from an agent of that skill, for a segmented run, a segment of that run, a
   span inside the segment and a fresh finding id.
+- A confirmation is folded from a human, for a run with flags not yet confirmed (R-144).
+- A tier override is folded from a human, for a segment of a known run none of whose tasks was
+  claimed, and sets the segment's tier.
+- A segmentation, finding or synthesis of a run with unconfirmed flags is not folded.
 - A synthesis is folded from an agent of that skill, for a segmented run with none yet, naming only
   findings of the run, from a session that wrote none of the run's findings (R-131).
 
@@ -33,10 +37,12 @@ from factory.events.envelope import Event
 from factory.index.projection import Handler
 from factory.model.paper_reviews import (
     REVIEW_SKILL,
+    PaperReviewConfirmed,
     PaperReviewFinding,
     PaperReviewOpened,
     PaperReviewSegmented,
     PaperReviewSynthesized,
+    PaperReviewTierSet,
 )
 
 
@@ -61,6 +67,8 @@ def paper_review_tables(metadata: MetaData) -> PaperReviewTables:
         Column("body_chars", Integer),
         Column("covered", Integer),
         Column("gaps", String),
+        Column("flags", String),
+        Column("confirmed", Integer, nullable=False, default=0),
         Column("event_id", String, nullable=False),
         Index("ix_paper_runs_manuscript", "manuscript_id"),
     )
@@ -74,6 +82,7 @@ def paper_review_tables(metadata: MetaData) -> PaperReviewTables:
         Column("char_end", Integer, nullable=False),
         Column("tier", String, nullable=False),
         Column("label", String, nullable=False),
+        Column("overridden", Integer, nullable=False, default=0),
         Column("event_id", String, nullable=False),
         Index("ix_paper_segments_run", "run_id", "ordinal"),
     )
@@ -115,6 +124,8 @@ def paper_review_handlers(t: PaperReviewTables) -> dict[str, Handler]:
         "paper_review.segmented": _total(_segmented(t)),
         "paper_review.finding": _total(_finding(t)),
         "paper_review.synthesized": _total(_synthesized(t)),
+        "paper_review.confirmed": _total(_confirmed(t)),
+        "paper_review.tier_set": _total(_tier_set(t)),
     }
 
 
@@ -145,8 +156,16 @@ def _reviewer(event: Event) -> bool:
 
 
 def _segmented_run(t: PaperReviewTables, conn: Connection, run_id: str) -> bool:
+    """The run is segmented and not blocked by unconfirmed flags."""
     row = conn.execute(select(t.runs.c.segmented).where(t.runs.c.run_id == run_id)).first()
-    return row is not None and bool(row[0])
+    return row is not None and bool(row[0]) and not _blocked(t, conn, run_id)
+
+
+def _blocked(t: PaperReviewTables, conn: Connection, run_id: str) -> bool:
+    row = conn.execute(
+        select(t.runs.c.flags, t.runs.c.confirmed).where(t.runs.c.run_id == run_id)
+    ).first()
+    return row is not None and bool(json.loads(row[0] or "[]")) and not row[1]
 
 
 def _opened(t: PaperReviewTables) -> Handler:
@@ -168,6 +187,8 @@ def _opened(t: PaperReviewTables) -> Handler:
                 confidential=int(p.confidential),
                 horizon=p.horizon,
                 segmented=0,
+                flags=json.dumps([f.model_dump(mode="json") for f in p.flags]),
+                confirmed=0,
                 event_id=event.id,
             )
         )
@@ -181,7 +202,7 @@ def _segmented(t: PaperReviewTables) -> Handler:
         if not _reviewer(event):
             return
         row = conn.execute(select(t.runs.c.segmented).where(t.runs.c.run_id == p.run_id)).first()
-        if row is None or row[0]:
+        if row is None or row[0] or _blocked(t, conn, p.run_id):
             return
         ids = [s.segment_id for s in p.segments]
         used = select(t.segments.c.segment_id).where(t.segments.c.segment_id.in_(ids))
@@ -197,6 +218,7 @@ def _segmented(t: PaperReviewTables) -> Handler:
                     char_end=s.end,
                     tier=s.tier.value,
                     label=s.label,
+                    overridden=0,
                     event_id=event.id,
                 )
             )
@@ -281,3 +303,43 @@ def _synthesized(t: PaperReviewTables) -> Handler:
             )
 
     return synthesized
+
+
+def _confirmed(t: PaperReviewTables) -> Handler:
+    def confirmed(conn: Connection, event: Event) -> None:
+        p = PaperReviewConfirmed.model_validate(event.payload)
+        if event.actor.kind != "human" or not _blocked(t, conn, p.run_id):
+            return
+        conn.execute(update(t.runs).where(t.runs.c.run_id == p.run_id).values(confirmed=1))
+
+    return confirmed
+
+
+def _tier_set(t: PaperReviewTables) -> Handler:
+    def tier_set(conn: Connection, event: Event) -> None:
+        p = PaperReviewTierSet.model_validate(event.payload)
+        if event.actor.kind != "human":
+            return
+        seg = conn.execute(
+            select(t.segments.c.segment_id).where(
+                t.segments.c.segment_id == p.segment_id, t.segments.c.run_id == p.run_id
+            )
+        ).first()
+        if seg is None:
+            return
+        claimed = conn.execute(
+            sql(
+                "SELECT 1 FROM tasks WHERE kind = 'paper_review_segment' AND status != 'open' "
+                "AND refs LIKE :like LIMIT 1"
+            ),
+            {"like": f'%"{p.segment_id}"%'},
+        ).first()
+        if claimed is not None:
+            return
+        conn.execute(
+            update(t.segments)
+            .where(t.segments.c.segment_id == p.segment_id)
+            .values(tier=p.tier.value, overridden=1)
+        )
+
+    return tier_set

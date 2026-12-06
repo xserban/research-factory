@@ -6,6 +6,7 @@ Invariants:
 - Every integer is bounded here, so the fold cannot overflow a column.
 - No field, enum or event carries a verdict on the manuscript: no score, no accept or reject
   (R-141). `Severity` grades a finding, never the paper.
+- Ingest flags (R-144) state a kind, a count and start offsets, never the flagged text.
 - A segmentation states coverage computed by the service: `covered` plus the gaps equals
   `body_chars`, and every segment lies inside the body.
 """
@@ -33,6 +34,8 @@ MAX_GAPS = MAX_SEGMENTS + 1
 MAX_RATIONALE = 1200
 MAX_FIX = 600
 MAX_ACTIONS = 5000
+MAX_FLAG_OFFSETS = 20
+"""The first start offsets of a flagged kind that an event keeps; the count states the rest."""
 
 RunId = Annotated[str, Field(pattern=RUN_ID_RE)]
 SegmentId = Annotated[str, Field(pattern=SEGMENT_ID_RE)]
@@ -55,6 +58,15 @@ class Tier(StrEnum):
 
 PASSES_BY_TIER: dict[Tier, int] = {Tier.LIGHT: 1, Tier.STANDARD: 1, Tier.DEEP: 2}
 """Independent reviewer passes a segment of each tier gets (spec step 3)."""
+
+
+class FlagKind(StrEnum):
+    """What an ingest scan flags in the manuscript text (R-144): never a verdict on the paper."""
+
+    INVISIBLE_UNICODE = "invisible-unicode"
+    HIDDEN_LATEX = "hidden-latex"
+    HIDDEN_HTML = "hidden-html"
+    INSTRUCTION_LIKE = "instruction-like"
 
 
 class FindingKind(StrEnum):
@@ -94,19 +106,49 @@ def _is_a_date(value: str) -> str:
 # --- Events ---
 
 
+class IngestFlag(StrictModel):
+    """One kind of flagged text: how many matches and where the first start. No text (R-144)."""
+
+    kind: FlagKind
+    count: int = Field(ge=1, le=MAX_OFFSET)
+    offsets: list[Offset] = Field(default_factory=list, max_length=MAX_FLAG_OFFSETS)
+
+
 class PaperReviewOpened(StrictModel):
-    """A review run of one manuscript. `horizon` is the corpus horizon (spec ruling 7)."""
+    """A review run of one manuscript. `horizon` is the corpus horizon (spec ruling 7). A run with
+    `flags` is blocked until a human's `paper_review.confirmed`."""
 
     run_id: str = Field(pattern=RUN_ID_RE)
     manuscript_id: str = Field(pattern=MANUSCRIPT_ID_RE)
     mode: ReviewMode
     confidential: bool
     horizon: str = Field(min_length=10, max_length=10)
+    flags: list[IngestFlag] = Field(default_factory=list, max_length=len(FlagKind))
 
     @field_validator("horizon")
     @classmethod
     def _horizon_is_a_date(cls, value: str) -> str:
         return _is_a_date(value)
+
+    @model_validator(mode="after")
+    def _one_flag_per_kind(self) -> Self:
+        if len({f.kind for f in self.flags}) != len(self.flags):
+            raise ValueError("a kind is flagged once")
+        return self
+
+
+class PaperReviewConfirmed(StrictModel):
+    """A human confirms that the flagged manuscript may be read by agent sessions (R-144)."""
+
+    run_id: str = Field(pattern=RUN_ID_RE)
+
+
+class PaperReviewTierSet(StrictModel):
+    """A human overrides a segment's tier before any of its passes is claimed (spec step 3)."""
+
+    run_id: str = Field(pattern=RUN_ID_RE)
+    segment_id: str = Field(pattern=SEGMENT_ID_RE)
+    tier: Tier
 
 
 class SegmentEntry(StrictModel):
@@ -238,6 +280,13 @@ class RunRow(StrictModel):
     segmented: bool
     body_chars: int | None
     covered: int | None
+    flags: list[IngestFlag] = Field(default_factory=list)
+    confirmed: bool = False
+
+    @property
+    def blocked(self) -> bool:
+        """Flagged and not yet confirmed by a human: no agent session reads or writes (R-144)."""
+        return bool(self.flags) and not self.confirmed
 
 
 class SegmentRow(StrictModel):
@@ -331,6 +380,29 @@ class ReportCoverage(StrictModel):
     merged: int
     dropped: int
     pending: int
+    parse_problems: list[str] = Field(default_factory=lambda: ["none recorded"])
+    """Parse problems the manuscript service recorded; it records none, so `none recorded`."""
+    tier_overrides: int = 0
+    derived_references: int = 0
+
+
+class ReportIngest(StrictModel):
+    """The ingest flags of the run and whether a human confirmed them (R-144)."""
+
+    flags: list[IngestFlag] = Field(default_factory=list)
+    confirmed: bool = False
+
+
+class DerivedFinding(StrictModel):
+    """A finding the platform derived from the manuscript tables, not written by a reviewer:
+    a cited key that did not resolve, with the ordinals of the sentences citing it. Ids and
+    ordinals only."""
+
+    kind: FindingKind
+    key: str
+    state: str
+    sentence_ordinals: list[int]
+    derived: bool = True
 
 
 class ReportGrounding(StrictModel):
@@ -353,6 +425,8 @@ class PaperReport(StrictModel):
     dropped: list[str]
     coverage: ReportCoverage
     grounding: ReportGrounding
+    ingest: ReportIngest = Field(default_factory=ReportIngest)
+    derived_findings: list[DerivedFinding] = Field(default_factory=list)
 
 
 class HubFinding(StrictModel):

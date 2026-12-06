@@ -20,10 +20,12 @@ SPEC = ModuleSpec(
     kind=ModuleKind.PROPOSAL,
     events=EventFamily(
         types=(
+            "paper_review.confirmed",
             "paper_review.finding",
             "paper_review.opened",
             "paper_review.segmented",
             "paper_review.synthesized",
+            "paper_review.tier_set",
         ),
         tables=("paper_findings", "paper_runs", "paper_segments", "paper_synthesis"),
     ),

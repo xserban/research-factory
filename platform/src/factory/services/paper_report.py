@@ -9,6 +9,10 @@ Invariants:
 - No score, no recommendation and no verdict on the manuscript (R-141). `severity` grades a finding.
 - Deterministic: findings sort by (severity rank, span start, span end, finding id), merged ids and
   dropped ids sort, and the text is the model's JSON, so one log gives one byte string (R-132).
+- Ingest flags and their confirmation are listed (R-144), as counts and offsets. Parse problems
+  are listed from the manuscript service, which records none: the report says `none recorded`.
+- Unresolved cited keys are listed as `derived_findings` of kind `reference`: keys and sentence
+  ordinals only, marked derived, counted apart from the reviewers' findings.
 - A synthesis never deletes a finding: kept findings are listed, merged ones sit under their
   target, dropped ones are listed by id. Before a synthesis every finding is `pending`.
 """
@@ -22,18 +26,20 @@ from sqlalchemy import text
 
 from factory.model.manuscripts import CitationState
 from factory.model.paper_reviews import (
+    DerivedFinding,
     FindingKind,
     PaperReport,
     ReportCoverage,
     ReportFinding,
     ReportGrounding,
+    ReportIngest,
     Severity,
     SynthesisAction,
 )
 from factory.model.task import PAPER_REVIEW_SEGMENT_TASK_KIND, TaskStatus
 from factory.services.context import Project
 from factory.services.manuscript_report import manuscript_report
-from factory.services.manuscripts import citation_rows
+from factory.services.manuscripts import citation_rows, sentence_rows
 from factory.services.paper_reviews import list_segments, require_run
 
 _RANK = {Severity.CRITICAL: 0, Severity.MAJOR: 1, Severity.MINOR: 2}
@@ -85,6 +91,12 @@ def paper_report(project: Project, run_id: str) -> PaperReport:
         gaps_json = conn.execute(
             text("SELECT gaps FROM paper_runs WHERE run_id = :r"), {"r": run_id}
         ).scalar_one()
+        overrides = int(
+            conn.execute(
+                text("SELECT COUNT(*) FROM paper_segments WHERE run_id = :r AND overridden = 1"),
+                {"r": run_id},
+            ).scalar_one()
+        )
     actions = {str(a[0]): (SynthesisAction(str(a[1])), a[2], a[3]) for a in acted}
     synthesized = bool(actions)
     merged_into: dict[str, list[str]] = {}
@@ -125,6 +137,7 @@ def paper_report(project: Project, run_id: str) -> PaperReport:
         [] if gaps_json is None else [(int(a), int(b)) for a, b in json.loads(str(gaps_json))]
     )
     kept = sum(1 for f in listed if f.status == "kept")
+    derived = _derived_references(project, run.manuscript_id)
     coverage = ReportCoverage(
         segments=len(segments),
         body_chars=run.body_chars,
@@ -137,6 +150,9 @@ def paper_report(project: Project, run_id: str) -> PaperReport:
         merged=n_merged,
         dropped=len(dropped),
         pending=len(listed) - kept,
+        parse_problems=["none recorded"],
+        tier_overrides=overrides,
+        derived_references=len(derived),
     )
     return PaperReport(
         run_id=run_id,
@@ -148,7 +164,28 @@ def paper_report(project: Project, run_id: str) -> PaperReport:
         dropped=sorted(dropped),
         coverage=coverage,
         grounding=_grounding(project, run.manuscript_id),
+        ingest=ReportIngest(flags=run.flags, confirmed=run.confirmed),
+        derived_findings=derived,
     )
+
+
+def _derived_references(project: Project, manuscript_id: str) -> list[DerivedFinding]:
+    """The cited keys that did not resolve, each with the ordinals of the sentences citing it:
+    ids and ordinals, no text. Derived from the tables, not reviewer-written."""
+    cited: dict[str, list[int]] = {}
+    for sentence in sentence_rows(project, manuscript_id):
+        for key in sentence.keys:
+            cited.setdefault(key, []).append(sentence.ordinal)
+    return [
+        DerivedFinding(
+            kind=FindingKind.REFERENCE,
+            key=key,
+            state=c.state.value,
+            sentence_ordinals=cited.get(key, []),
+        )
+        for key, c in citation_rows(project, manuscript_id).items()
+        if c.state is CitationState.UNRESOLVED
+    ]
 
 
 def _grounding(project: Project, manuscript_id: str) -> ReportGrounding:

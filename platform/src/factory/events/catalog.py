@@ -173,10 +173,12 @@ from factory.model.miners import MinerRegistered, MinerRetired
 from factory.model.notices import NoticeAssessed, NoticeObserved
 from factory.model.pages import PageRecorded
 from factory.model.paper_reviews import (
+    PaperReviewConfirmed,
     PaperReviewFinding,
     PaperReviewOpened,
     PaperReviewSegmented,
     PaperReviewSynthesized,
+    PaperReviewTierSet,
 )
 from factory.model.probe import ProbeFailed, ProbeMeasured, ProbePageArchived
 from factory.model.project import ProjectCreated, ProjectVisibilitySet
@@ -532,6 +534,8 @@ def default_catalog() -> EventCatalog:
     catalog.register(EventType("paper_review.segmented", PaperReviewSegmented, 1))
     catalog.register(EventType("paper_review.finding", PaperReviewFinding, 1))
     catalog.register(EventType("paper_review.synthesized", PaperReviewSynthesized, 1))
+    catalog.register(EventType("paper_review.confirmed", PaperReviewConfirmed, 1))
+    catalog.register(EventType("paper_review.tier_set", PaperReviewTierSet, 1))
     catalog.register(EventType("project.visibility_set", ProjectVisibilitySet, 1))
     catalog.register(EventType("review.requested", ReviewRequested, 1))
     catalog.register(EventType("review.decided", ReviewDecided, 1))

@@ -1,8 +1,10 @@
-"""`factory paperreview` (slice R): open, status, report.
+"""`factory paperreview` (slice R): open, confirm, tier, status, report.
 
 All as the researcher: these commands parse input, call a service and format its answer. `open`
 starts a review run of a stored manuscript; `status` lists the runs or states one run's coverage;
-`report` prints the derived report to stdout or a path you name, never under the project. The
+`confirm` lets agents read a run whose manuscript was flagged at ingest (R-144); `tier` overrides a
+segment's tier before any pass is claimed; `report` prints the derived report to stdout or a path
+you name, never under the project. The
 shared helpers of `factory.cli.main` are imported inside each command, because that module imports
 this one to register the command group.
 """
@@ -15,7 +17,7 @@ from typing import Annotated
 import typer
 
 from factory.errors import FactoryValidationError, ValidationIssue
-from factory.model.paper_reviews import ReviewMode
+from factory.model.paper_reviews import ReviewMode, Tier
 from factory.services import paper_hub as hub_service
 from factory.services import paper_report as report_service
 from factory.services import paper_reviews as reviews_service
@@ -65,7 +67,53 @@ def paperreview_open_cmd(
             horizon=horizon or project.clock.now().date().isoformat(),
             actor=project.human_actor(),
         )
+        flags = reviews_service.require_run(project, run_id).flags
     typer.echo(f"opened {run_id}")
+    if flags:
+        kinds = ", ".join(f"{f.kind.value} x{f.count}" for f in flags)
+        typer.echo(
+            f"FLAGGED ({kinds}): agents are refused until you confirm with "
+            f"`factory paperreview confirm {run_id}`"
+        )
+
+
+@paperreview_app.command("confirm")
+def paperreview_confirm_cmd(
+    ctx: typer.Context,
+    run: Annotated[str, typer.Argument(help="A run id, prv_.")],
+) -> None:
+    """Confirm a run whose manuscript was flagged (hidden or instruction-like text), so agent
+    sessions may read it. Look at the flags in `report` first."""
+    from factory.cli.main import _reporting_errors, _resolve_project, _state
+
+    state = _state(ctx)
+    with _reporting_errors():
+        project = _resolve_project(state)
+        reviews_service.confirm_run(project, run, actor=project.human_actor())
+    typer.echo(f"confirmed {run}")
+
+
+@paperreview_app.command("tier")
+def paperreview_tier_cmd(
+    ctx: typer.Context,
+    run: Annotated[str, typer.Argument(help="A run id, prv_.")],
+    segment: Annotated[str, typer.Argument(help="A segment id, prs_.")],
+    tier: Annotated[str, typer.Argument(help="light, standard or deep.")],
+) -> None:
+    """Override a segment's tier before any pass of it is claimed; deep adds a second pass task."""
+    from factory.cli.main import _reporting_errors, _resolve_project, _state
+
+    state = _state(ctx)
+    with _reporting_errors():
+        try:
+            chosen = Tier(tier)
+        except ValueError:
+            raise FactoryValidationError(
+                [ValidationIssue("tier", "must be light, standard or deep")]
+            ) from None
+        project = _resolve_project(state)
+        added = reviews_service.set_tier(project, run, segment, chosen, actor=project.human_actor())
+    typer.echo(f"{segment}: tier {chosen.value}; {len(added)} pass task(s) added")
 
 
 @paperreview_app.command("status")

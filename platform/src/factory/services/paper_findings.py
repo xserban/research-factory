@@ -52,7 +52,7 @@ from factory.services.manuscripts import (
     refuse_pass_session,
     require_manuscript,
 )
-from factory.services.paper_reviews import list_segments, require_run
+from factory.services.paper_reviews import list_segments, refuse_blocked, require_run
 from factory.services.tasks import claim_next, require_holder, task_content
 from factory.writing.segment import mask
 
@@ -131,7 +131,7 @@ def paperreview_next(project: Project, run_id: str, *, actor: Actor) -> PaperTas
     with project.index.exclusive(), entering():
         project.index.sync()
         _require_reviewer(project, actor)
-        require_run(project, run_id)
+        refuse_blocked(require_run(project, run_id))
         # a task held already is served again
         with project.index.connect() as conn:
             held = conn.execute(
@@ -186,6 +186,7 @@ def paperreview_read(
     project.index.sync()
     _require_reviewer(project, actor)
     run = require_run(project, run_id)
+    refuse_blocked(run)
     if not run.segmented:
         raise _refuse("run_id", "the run is not segmented")
     if full == (segment_id is not None):
@@ -236,6 +237,7 @@ def paperreview_record(
         if task.kind != PAPER_REVIEW_SEGMENT_TASK_KIND:
             raise _refuse("task_id", "not a paper review task")
         leased = _parse_task(task, task_content(project, task))
+        refuse_blocked(require_run(project, leased.run_id))
         if actor.session in _sessions_of_segment(project, leased.segment_id, besides=task_id):
             raise _refuse("session", "another pass of this segment is yours")
         if len(findings) > MAX_FINDINGS_PER_PASS:
@@ -318,6 +320,7 @@ def paperreview_synthesis_record(
         project.index.sync()
         _require_reviewer(project, actor)
         run = require_run(project, run_id)
+        refuse_blocked(run)
         if not run.segmented:
             raise _refuse("run_id", "the run is not segmented")
         with project.index.connect() as conn:
