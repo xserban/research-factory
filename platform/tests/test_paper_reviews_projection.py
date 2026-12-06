@@ -12,10 +12,12 @@ from factory.index.default import PROJECTION_VERSION, default_projection
 from factory.index.index import OMITTED_WHEN_EMPTY
 from factory.model.base import StrictModel
 from factory.model.paper_reviews import (
+    FindingKind,
     PaperReviewFinding,
     PaperReviewOpened,
     PaperReviewSegmented,
     PaperReviewSynthesized,
+    Severity,
     SynthesisEntry,
 )
 from factory.services.context import Project
@@ -108,7 +110,7 @@ def forged_run(project: Project, tmp_path: Path) -> str:
 def test_tables_are_omitted_when_empty_and_version_is_bumped() -> None:
     assert set(TABLES) <= OMITTED_WHEN_EMPTY
     assert set(TABLES) <= set(default_projection().metadata.tables)
-    assert PROJECTION_VERSION == "99"
+    assert PROJECTION_VERSION == "100"
 
 
 def test_a_log_without_reviews_keeps_its_state_hash(project: Project) -> None:
@@ -235,6 +237,55 @@ def test_a_synthesis_guards(project: Project, tmp_path: Path) -> None:
     )
     folds(project, "paper_review.synthesized", synth_event(keep(1)), synthesiser())
     inert(project, "paper_review.synthesized", synth_event(keep(1)), synthesiser())  # only one
+
+
+def test_a_finding_after_the_synthesis_is_inert(project: Project, tmp_path: Path) -> None:
+    forged_run(project, tmp_path)
+    folds(project, "paper_review.segmented", seg_event(), segmenter())
+    folds(project, "paper_review.finding", finding_event(1), reviewer())
+    folds(project, "paper_review.synthesized", synth_event(keep(1)), synthesiser())
+    inert(project, "paper_review.finding", finding_event(2), reviewer())
+
+
+def test_a_synthesis_of_a_pass_holder_or_of_open_passes_is_inert(
+    project: Project, tmp_path: Path
+) -> None:
+    from factory.model.paper_reviews import SynthesisAction, Tier
+    from factory.services.paper_findings import (
+        FindingProposal,
+        paperreview_next,
+        paperreview_record,
+    )
+    from factory.services.paper_reviews import SegmentProposal, record_segmentation
+    from factory.services.tasks import release_task
+
+    _, run = opened(project, tmp_path)
+    record_segmentation(
+        project, run, [SegmentProposal(0, 100, Tier.DEEP, "Intro")], actor=segmenter()
+    )
+    first = reviewer("01JZ9Q3K5M7N8P0R2S4T6V8W1A")
+    task = paperreview_next(project, run, actor=first)
+    assert task is not None
+    (fid,) = paperreview_record(
+        project,
+        task.task_id,
+        [FindingProposal(FindingKind.CLARITY, Severity.MINOR, 5, 20, "Vague.")],
+        actor=first,
+    )
+    entry = SynthesisEntry(finding_id=fid, action=SynthesisAction.KEEP, rationale="Stands.")
+    keep_it = PaperReviewSynthesized(run_id=run, actions=[entry])
+    inert(project, "paper_review.synthesized", keep_it, synthesiser())  # a second pass is open
+    holder = reviewer("01JZ9Q3K5M7N8P0R2S4T6V8W1B")
+    held = paperreview_next(project, run, actor=holder)
+    assert held is not None
+    release_task(project, holder, held.task_id, "not mine")
+    other = reviewer("01JZ9Q3K5M7N8P0R2S4T6V8W1C")
+    done = paperreview_next(project, run, actor=other)
+    assert done is not None
+    paperreview_record(project, done.task_id, [], actor=other)
+    inert(project, "paper_review.synthesized", keep_it, holder)  # held a pass, released it
+    inert(project, "paper_review.synthesized", keep_it, other)  # held a pass, no finding
+    folds(project, "paper_review.synthesized", keep_it, synthesiser())
 
 
 def test_the_whole_state_replays(project: Project, tmp_path: Path) -> None:

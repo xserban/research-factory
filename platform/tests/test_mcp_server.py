@@ -247,6 +247,7 @@ async def test_project_status_tool(settings: Settings, project: Project, clock: 
             "paperreview_next",
             "paperreview_read",
             "paperreview_record",
+            "paperreview_ground",
             "paperreview_synthesis_record",
             "paperreview_report",
         ]

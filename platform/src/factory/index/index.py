@@ -236,6 +236,7 @@ OMITTED_WHEN_EMPTY: frozenset[str] = frozenset(
         "paper_findings",
         "paper_synthesis",
         "paper_groundings",
+        "paper_passholders",
         "mine_imports",
         "mine_import_items",
         "mine_reopenings",

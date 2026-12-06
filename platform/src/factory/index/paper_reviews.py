@@ -17,8 +17,10 @@ this stays in the log and changes nothing (no service writes one, so it was writ
 - A segmentation, finding or synthesis of a run with unconfirmed flags is not folded.
 - A grounding lookup is folded from an agent of that skill, for a known run not blocked by
   unconfirmed flags, with a fresh event; the latest lookup of a term is the one in force.
-- A synthesis is folded from an agent of that skill, for a segmented run with none yet, naming only
-  findings of the run, from a session that wrote none of the run's findings (R-131).
+- A synthesis is folded from an agent of that skill, for a segmented run with none yet and every
+  pass task completed, naming only findings of the run, from a session that never held a pass of
+  the run and wrote none of its findings (R-131).
+- A finding of a run already synthesized is not folded.
 
 Handlers are total: an event naming an unknown run changes nothing, never raises. A fold is atomic:
 its writes run in a savepoint, so a failure half way leaves nothing.
@@ -56,6 +58,7 @@ class PaperReviewTables:
     findings: Table
     synthesis: Table
     groundings: Table
+    passholders: Table
 
 
 def paper_review_tables(metadata: MetaData) -> PaperReviewTables:
@@ -132,7 +135,13 @@ def paper_review_tables(metadata: MetaData) -> PaperReviewTables:
         Column("session", String, nullable=False),
         Index("ix_paper_groundings_run", "run_id", "event_id", "ordinal"),
     )
-    return PaperReviewTables(runs, segments, findings, synthesis, groundings)
+    passholders = Table(
+        "paper_passholders",
+        metadata,
+        Column("run_id", String, primary_key=True),
+        Column("session", String, primary_key=True),
+    )
+    return PaperReviewTables(runs, segments, findings, synthesis, groundings, passholders)
 
 
 def paper_review_handlers(t: PaperReviewTables) -> dict[str, Handler]:
@@ -145,6 +154,73 @@ def paper_review_handlers(t: PaperReviewTables) -> dict[str, Handler]:
         "paper_review.confirmed": _total(_confirmed(t)),
         "paper_review.tier_set": _total(_tier_set(t)),
     }
+
+
+def paper_pass_claim_handler(t: PaperReviewTables) -> Handler:
+    """Chained after the task fold of `task.claimed`: a session that took a pass task of a run holds
+    the run's passes for good (released, expired or completed), which the synthesis excludes."""
+
+    def claimed(conn: Connection, event: Event) -> None:
+        try:
+            with conn.begin_nested():
+                task_id = str(event.payload.get("task_id"))
+                row = conn.execute(
+                    sql(
+                        "SELECT refs, claim_session FROM tasks "
+                        "WHERE task_id = :t AND kind = 'paper_review_segment'"
+                    ),
+                    {"t": task_id},
+                ).first()
+                if row is None or row[1] != event.actor.session:
+                    return
+                try:
+                    named = json.loads(str(row[0]))
+                except ValueError:
+                    return
+                for ref in named if isinstance(named, list) else []:
+                    if (
+                        conn.execute(
+                            select(t.runs.c.run_id).where(t.runs.c.run_id == str(ref))
+                        ).first()
+                        and not conn.execute(
+                            select(t.passholders.c.run_id).where(
+                                t.passholders.c.run_id == str(ref),
+                                t.passholders.c.session == event.actor.session,
+                            )
+                        ).first()
+                    ):
+                        conn.execute(
+                            t.passholders.insert().values(
+                                run_id=str(ref), session=event.actor.session
+                            )
+                        )
+        except SQLAlchemyError:
+            return
+
+    return claimed
+
+
+def run_sessions(conn: Connection, t: PaperReviewTables, run_id: str) -> set[str]:
+    """Sessions that ever held a pass of the run or wrote a finding of it."""
+    rows = conn.execute(
+        select(t.passholders.c.session).where(t.passholders.c.run_id == run_id)
+    ).all()
+    wrote = conn.execute(select(t.findings.c.session).where(t.findings.c.run_id == run_id)).all()
+    return {str(r[0]) for r in rows} | {str(r[0]) for r in wrote}
+
+
+def open_passes(conn: Connection, run_id: str) -> bool:
+    """Whether a pass task of the run is not completed."""
+    return (
+        conn.execute(
+            sql(
+                "SELECT 1 FROM tasks WHERE kind = 'paper_review_segment' "
+                "AND status != 'completed' AND refs LIKE :like LIMIT 1"
+            ),
+            {"like": f'%"{run_id}"%'},
+        ).first()
+        is not None
+    )
 
 
 def _total(handler: Handler) -> Handler:
@@ -267,6 +343,10 @@ def _finding(t: PaperReviewTables) -> Handler:
         if seg is None or p.quote_span[0] < seg[0] or p.quote_span[1] > seg[1]:
             return
         if conn.execute(
+            select(t.synthesis.c.run_id).where(t.synthesis.c.run_id == p.run_id).limit(1)
+        ).first():
+            return
+        if conn.execute(
             select(t.findings.c.finding_id).where(t.findings.c.finding_id == p.finding_id)
         ).first():
             return
@@ -302,7 +382,9 @@ def _synthesized(t: PaperReviewTables) -> Handler:
         f = t.findings.c
         rows = conn.execute(select(f.finding_id, f.session).where(f.run_id == p.run_id)).all()
         known = {str(r[0]) for r in rows}
-        if event.actor.session in {str(r[1]) for r in rows}:
+        if event.actor.session in run_sessions(conn, t, p.run_id):
+            return
+        if open_passes(conn, p.run_id):
             return
         if any(a.finding_id not in known for a in p.actions):
             return

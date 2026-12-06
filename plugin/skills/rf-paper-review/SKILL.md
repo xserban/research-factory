@@ -74,16 +74,20 @@ Reviews one segment per pass, independently of other passes.
    The report's `grounding` block repeats the lookups and the sentence that absence from the corpus
    is not absence from the literature.
 5. Must not: read another pass's findings (`paperreview_report` is refused to you), review a
-   second pass of a segment you already reviewed, or synthesise any run you reviewed.
+   second pass of a segment you already reviewed, or synthesise any run you leased a pass of.
 
 ## Role: synthesiser
 
 Merges, regrades and drops findings of a run that is fully reviewed.
 
-1. Use a session that wrote no finding of the run. `paperreview_report` lists the findings, all
+1. Use a session that never held a pass of the run (claimed, released or expired included) and wrote
+   no finding of it. Synthesise only when every pass is completed: `paperreview_synthesis_record`
+   is refused while one is open, and `paperreview_record` is refused once the run is synthesised.
+   `paperreview_report` lists the findings, all
    `pending`.
 2. Record one action per finding you touch with `paperreview_synthesis_record`: `keep`
-   (optionally regrade with `severity`), `merge` into a kept finding (the same issue found twice),
+   (optionally regrade with `severity`), `merge` into a kept finding (the same issue found twice;
+   a `severity` on a merge regrades its target),
    or `drop`; each with a `rationale`. Nothing is deleted: every finding stays in the log.
 3. Where a claim needs outside grounding, use `paperreview_ground` (or `corpus_search`) and say
    what the corpus lacks (`not in this corpus`, with the sources and dates) rather than what does

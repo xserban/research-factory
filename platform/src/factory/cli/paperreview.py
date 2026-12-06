@@ -46,6 +46,13 @@ def paperreview_open_cmd(
             help="Default: confidential for student and referee runs, not for own.",
         ),
     ] = None,
+    force_shared: Annotated[
+        bool,
+        typer.Option(
+            "--force-shared",
+            help="Allow --not-confidential for a student or referee run (refused otherwise).",
+        ),
+    ] = False,
 ) -> None:
     """Open a review run of a manuscript. Agents then segment, review and synthesise it."""
     from factory.cli.main import _reporting_errors, _resolve_project, _state
@@ -58,6 +65,16 @@ def paperreview_open_cmd(
             raise FactoryValidationError(
                 [ValidationIssue("mode", "must be own, student or referee")]
             ) from None
+        if chosen is not ReviewMode.OWN and confidential is False and not force_shared:
+            raise FactoryValidationError(
+                [
+                    ValidationIssue(
+                        "confidential",
+                        "a student or referee run is confidential; --not-confidential needs "
+                        "--force-shared",
+                    )
+                ]
+            )
         project = _resolve_project(state)
         run_id = reviews_service.open_run(
             project,

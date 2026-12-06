@@ -24,7 +24,7 @@ from factory.services.paper_findings import (
     paperreview_synthesis_record,
 )
 from factory.services.paper_reviews import SegmentProposal, list_segments, record_segmentation
-from factory.services.tasks import get_task
+from factory.services.tasks import get_task, release_task
 from tests.helpers import S3
 from tests.paper_review_helpers import (
     BODY,
@@ -296,3 +296,64 @@ def test_synthesis_refusals_write_nothing(project: Project, tmp_path: Path) -> N
     assert paperreview_synthesis_record(project, run, [keep], actor=synthesiser()) == 1
     refused(project, "run_id", call(keep))  # once
     assert S3 and b
+
+
+# --- independence and timing of the synthesis (review findings 1 and 5) ---
+
+
+def test_a_session_that_held_a_pass_never_synthesises_the_run(
+    project: Project, tmp_path: Path
+) -> None:
+    run, (a, _b) = two_findings(project, tmp_path)
+    keep = SynthesisEntry(finding_id=a, action=SynthesisAction.KEEP, rationale="Stands.")
+    # a third session that only held and released a pass, and one that completed with no finding
+    third = reviewer("01JZ9Q3K5M7N8P0R2S4T6V8W1C")
+    _, run2, _ = segmented(project, tmp_path, Tier.STANDARD)
+    task = paperreview_next(project, run2, actor=third)
+    assert task is not None
+    release_task(project, third, task.task_id, "not mine")
+    other = reviewer("01JZ9Q3K5M7N8P0R2S4T6V8W1D")
+    mine = paperreview_next(project, run2, actor=other)
+    assert mine is not None
+    assert paperreview_record(project, mine.task_id, [], actor=other) == []  # zero findings
+    refused(
+        project,
+        "session",
+        lambda: paperreview_synthesis_record(project, run2, [keep], actor=other),
+    )
+    assert paperreview_synthesis_record(project, run, [keep], actor=synthesiser()) == 1
+
+
+def test_a_synthesising_session_takes_no_pass_and_a_synthesised_run_takes_no_finding(
+    project: Project, tmp_path: Path
+) -> None:
+    run, (a, _b) = two_findings(project, tmp_path)
+    keep = SynthesisEntry(finding_id=a, action=SynthesisAction.KEEP, rationale="Stands.")
+    paperreview_synthesis_record(project, run, [keep], actor=synthesiser())
+    refused(project, "session", lambda: paperreview_next(project, run, actor=synthesiser()))
+
+
+def test_synthesis_waits_for_every_pass_and_a_synthesised_run_refuses_findings(
+    project: Project, tmp_path: Path
+) -> None:
+    _, run, _ = segmented(project, tmp_path, Tier.DEEP)
+    first = reviewer(SESSION_A)
+    task = paperreview_next(project, run, actor=first)
+    assert task is not None
+    ids = paperreview_record(project, task.task_id, [finding()], actor=first)
+    keep = SynthesisEntry(finding_id=ids[0], action=SynthesisAction.KEEP, rationale="Stands.")
+    refused(  # the second pass is open
+        project,
+        "run_id",
+        lambda: paperreview_synthesis_record(project, run, [keep], actor=synthesiser()),
+    )
+    second = reviewer(SESSION_B)
+    late = paperreview_next(project, run, actor=second)
+    assert late is not None
+    refused(
+        project,
+        "run_id",
+        lambda: paperreview_synthesis_record(project, run, [keep], actor=synthesiser()),
+    )
+    paperreview_record(project, late.task_id, [], actor=second)
+    paperreview_synthesis_record(project, run, [keep], actor=synthesiser())

@@ -40,6 +40,7 @@ from factory.model.paper_reviews import (
     ReportGroundedTerm,
     ReportGrounding,
     ReportIngest,
+    RunRow,
     Severity,
     SynthesisAction,
 )
@@ -79,6 +80,8 @@ def paper_report(project: Project, run_id: str) -> PaperReport:
     """The report of a run. Refused, with nothing written, for an unknown run (`run_id`)."""
     project.index.sync()
     run = require_run(project, run_id)
+    if run.blocked:
+        return _blocked_report(project, run_id, run)
     segments = list_segments(project, run_id)
     labels = {s.segment_id: s.label for s in segments}
     with project.index.connect() as conn:
@@ -108,9 +111,14 @@ def paper_report(project: Project, run_id: str) -> PaperReport:
     actions = {str(a[0]): (SynthesisAction(str(a[1])), a[2], a[3]) for a in acted}
     synthesized = bool(actions)
     merged_into: dict[str, list[str]] = {}
-    for fid, (kind_, into, _) in actions.items():
+    regrades: dict[str, list[Severity]] = {}
+    for fid, (kind_, into, sev) in actions.items():
         if kind_ is SynthesisAction.MERGE and into is not None:
             merged_into.setdefault(str(into), []).append(fid)
+            if sev is not None:
+                regrades.setdefault(str(into), []).append(Severity(str(sev)))
+        elif kind_ is SynthesisAction.KEEP and sev is not None:
+            regrades.setdefault(fid, []).append(Severity(str(sev)))
     listed: list[ReportFinding] = []
     dropped: list[str] = []
     n_merged = 0
@@ -123,7 +131,8 @@ def paper_report(project: Project, run_id: str) -> PaperReport:
         if action is not None and action[0] is SynthesisAction.MERGE:
             n_merged += 1
             continue
-        regrade = action[2] if action is not None and action[2] is not None else None
+        named = regrades.get(fid)
+        regrade = min(named, key=lambda v: _RANK[v]) if named else None
         listed.append(
             ReportFinding(
                 finding_id=fid,
@@ -174,6 +183,37 @@ def paper_report(project: Project, run_id: str) -> PaperReport:
         grounding=_grounding(project, run_id, run.manuscript_id),
         ingest=ReportIngest(flags=run.flags, confirmed=run.confirmed),
         derived_findings=derived,
+    )
+
+
+def _blocked_report(project: Project, run_id: str, run: RunRow) -> PaperReport:
+    """The report of a run whose flags no human confirmed: the flags block and the coverage counts
+    only, nothing derived from the manuscript (no citation keys, no findings)."""
+    done, open_ = passes_of(project, run_id)
+    return PaperReport(
+        run_id=run_id,
+        manuscript_id=run.manuscript_id,
+        mode=run.mode,
+        horizon=run.horizon,
+        synthesized=False,
+        findings=[],
+        dropped=[],
+        coverage=ReportCoverage(
+            segments=0,
+            body_chars=run.body_chars,
+            covered=run.covered,
+            gaps=[],
+            passes_done=done,
+            passes_open=open_,
+            findings=0,
+            kept=0,
+            merged=0,
+            dropped=0,
+            pending=0,
+        ),
+        grounding=ReportGrounding(verdicts={}, unresolved_citations=0),
+        ingest=ReportIngest(flags=run.flags, confirmed=run.confirmed),
+        derived_findings=[],
     )
 
 

@@ -244,7 +244,8 @@ class PaperReviewFinding(StrictModel):
 
 class SynthesisEntry(StrictModel):
     """What the synthesis does with one finding: `keep` (optionally regraded), `merge` into a kept
-    finding, or `drop`. Every finding stays in the log."""
+    finding, or `drop`. Every finding stays in the log. A `severity` on a keep regrades that
+    finding; on a merge it regrades the merge target (the most severe regrade named wins)."""
 
     finding_id: str = Field(pattern=FINDING_ID_RE)
     action: SynthesisAction
@@ -258,8 +259,8 @@ class SynthesisEntry(StrictModel):
             raise ValueError("only a merge names its target")
         if self.into == self.finding_id:
             raise ValueError("a finding is not merged into itself")
-        if self.severity is not None and self.action is not SynthesisAction.KEEP:
-            raise ValueError("only a kept finding is regraded")
+        if self.severity is not None and self.action is SynthesisAction.DROP:
+            raise ValueError("a dropped finding is not regraded")
         return self
 
 

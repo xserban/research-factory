@@ -172,3 +172,39 @@ async def test_ground_tool_records_a_lookup_and_the_report_shows_it(
     assert BODY[3:23] not in out
     code, out = _run(settings.root, "paperreview", "status", run)
     assert code == 0 and "grounding: 1 term(s), 1 not in this corpus" in out
+
+
+def test_cli_refuses_not_confidential_for_student_and_referee_without_force(
+    settings: Settings, project: Project, tmp_path: Path
+) -> None:
+    msc = manuscript(project, tmp_path)
+    for mode in ("student", "referee"):
+        code, _ = _run(
+            settings.root, "paperreview", "open", msc, "--mode", mode, "--not-confidential"
+        )
+        assert code != 0
+    code, _ = _run(
+        settings.root,
+        "paperreview",
+        "open",
+        msc,
+        "--mode",
+        "student",
+        "--not-confidential",
+        "--force-shared",
+    )
+    assert code == 0
+    code, _ = _run(settings.root, "paperreview", "open", msc, "--mode", "own", "--not-confidential")
+    assert code == 0
+
+
+def test_the_human_paperreview_commands_are_gated_and_a_reader_is_refused() -> None:
+    from factory.model.members import ProjectRole
+    from factory.services.access import ROLE_PERMISSIONS, TOOL_PERMISSIONS, Permission
+
+    assert TOOL_PERMISSIONS["cli:paperreview open"] is Permission.WORK_RUN
+    assert TOOL_PERMISSIONS["cli:paperreview confirm"] is Permission.HUMAN_CONFIRM
+    assert TOOL_PERMISSIONS["cli:paperreview tier"] is Permission.HUMAN_CONFIRM
+    held = ROLE_PERMISSIONS[ProjectRole.OBSERVER]
+    for tool in ("open", "confirm", "tier"):
+        assert TOOL_PERMISSIONS[f"cli:paperreview {tool}"] not in held

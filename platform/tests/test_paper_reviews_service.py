@@ -209,3 +209,18 @@ def test_a_run_is_segmented_once(project: Project, tmp_path: Path) -> None:
         ),
     )
     assert tasks(project) == before
+
+
+def test_a_segment_label_that_copies_the_manuscript_is_refused(
+    project: Project, tmp_path: Path
+) -> None:
+    from tests.paper_review_helpers import BODY, opened, segmenter
+
+    _, run = opened(project, tmp_path)
+    with pytest.raises(FactoryValidationError) as err:
+        record_segmentation(
+            project, run, [SegmentProposal(0, 100, Tier.STANDARD, BODY[10:60])], actor=segmenter()
+        )
+    assert {i.field for i in err.value.issues} == {"label"}
+    assert BODY[10:30] not in str(err.value.issues)
+    assert not list_segments(project, run)

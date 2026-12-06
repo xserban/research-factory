@@ -31,6 +31,7 @@ SPEC = ModuleSpec(
         tables=(
             "paper_findings",
             "paper_groundings",
+            "paper_passholders",
             "paper_runs",
             "paper_segments",
             "paper_synthesis",

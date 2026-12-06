@@ -349,6 +349,9 @@ TOOL_PERMISSIONS: Mapping[str, Permission] = {
     "cli:token revoke": Permission.LAB_ADMIN,
     "cli:token list": Permission.LAB_ADMIN,
     "cli:project visibility": Permission.PROJECT_GOVERN,
+    "cli:paperreview open": Permission.WORK_RUN,
+    "cli:paperreview confirm": Permission.HUMAN_CONFIRM,
+    "cli:paperreview tier": Permission.HUMAN_CONFIRM,
     "cli:review request": Permission.WORK_RUN,
     "cli:review decide": Permission.REVIEW_DECIDE,
     # Needs no role (plan ruling 4); the service holds it to the requester.

@@ -50,6 +50,7 @@ from factory.services.call_memo import entering
 from factory.services.context import Project
 from factory.services.manuscripts import (
     manuscript_text,
+    refuse_echo,
     refuse_pass_session,
     require_manuscript,
 )
@@ -317,7 +318,8 @@ def record_segmentation(
     actor that is not an agent of the skill `rf-paper-review` or joined a pass (`actor`, `skill`,
     `session`); an unknown run (`run_id`); a run already segmented (`run_id`); no segment, or more
     than `MAX_SEGMENTS` (`segments`); a segment that is empty, negative or beyond the text, or has
-    a blank or long label (`segments`); a manuscript not in this library (`manuscript_id`)."""
+    a blank or long label (`segments`); a label copying the manuscript (`label`); a
+    manuscript not in this library (`manuscript_id`)."""
     with project.index.exclusive(), entering():
         project.index.sync()
         _require_segmenter(project, actor)
@@ -327,11 +329,17 @@ def record_segmentation(
             raise _refuse("run_id", "the run is segmented")
         if not proposals or len(proposals) > MAX_SEGMENTS:
             raise _refuse("segments", f"from 1 to {MAX_SEGMENTS} segments")
-        body_chars = len(manuscript_text(project, require_manuscript(project, run.manuscript_id)))
+        row = require_manuscript(project, run.manuscript_id)
+        body_chars = len(manuscript_text(project, row))
         if body_chars < 1:
             raise _refuse("manuscript_id", "the manuscript holds no text")
         if any(not 0 <= p.start < p.end <= body_chars for p in proposals):
             raise _refuse("segments", "a segment is a non-empty range inside the text")
+        for p in proposals:
+            try:
+                refuse_echo(project, row, p.label)
+            except FactoryValidationError:
+                raise _refuse("label", "does not copy the manuscript's text") from None
         segment_ids = [project.ids.new("prs") for _ in proposals]
         covered, gaps = coverage(body_chars, [(p.start, p.end) for p in proposals])
         try:

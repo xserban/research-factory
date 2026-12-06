@@ -12,8 +12,10 @@ Invariants:
   that copies `MIN_ECHO` characters of the manuscript is refused. No event holds the manuscript.
 - A pass is one task: recording its findings (none is allowed) completes it, in one append. Two
   passes of one segment are of different sessions, so they are independent.
-- The synthesis is of a session that wrote no finding of the run; it names findings of the run
-  only. Every finding stays in the log whatever the synthesis does with it.
+- The synthesis is of a session that never held a pass of the run (released, expired or completed
+  with no finding included) and wrote no finding of it, once every pass is completed; it names
+  findings of the run only. A run synthesized takes no more passes or findings. Every finding
+  stays in the log whatever the synthesis does with it.
 - A refusal carries fixed reasons and field names, never the manuscript's text, and writes nothing.
 """
 
@@ -123,15 +125,47 @@ def _sessions_of_segment(project: Project, segment_id: str, *, besides: str) -> 
     return found
 
 
+def _run_sessions(project: Project, run_id: str) -> set[str]:
+    """Sessions that ever held a pass of the run or wrote a finding of it."""
+    with project.index.connect() as conn:
+        held = conn.execute(
+            text("SELECT session FROM paper_passholders WHERE run_id = :r"), {"r": run_id}
+        ).all()
+        wrote = conn.execute(
+            text("SELECT session FROM paper_findings WHERE run_id = :r"), {"r": run_id}
+        ).all()
+    return {str(r[0]) for r in held} | {str(r[0]) for r in wrote}
+
+
+def _synthesized(project: Project, run_id: str) -> bool:
+    with project.index.connect() as conn:
+        return (
+            conn.execute(
+                text("SELECT 1 FROM paper_synthesis WHERE run_id = :r LIMIT 1"), {"r": run_id}
+            ).first()
+            is not None
+        )
+
+
+def _synthesis_sessions(project: Project, run_id: str) -> set[str]:
+    with project.index.connect() as conn:
+        rows = conn.execute(
+            text("SELECT session FROM paper_synthesis WHERE run_id = :r"), {"r": run_id}
+        ).all()
+    return {str(r[0]) for r in rows}
+
+
 def paperreview_next(project: Project, run_id: str, *, actor: Actor) -> PaperTask | None:
     """Lease the next open segment task of the run to `actor`, ids and offsets only; the task it
     already holds is served again. None when nothing is left for it: no open task, or only second
     passes of segments it reviewed. Refused: an actor that is not a reviewer (`actor`, `skill`,
-    `session`); an unknown run (`run_id`)."""
+    `session`); an unknown run (`run_id`); a session that synthesized the run (`session`)."""
     with project.index.exclusive(), entering():
         project.index.sync()
         _require_reviewer(project, actor)
         refuse_blocked(require_run(project, run_id))
+        if actor.session in _synthesis_sessions(project, run_id):
+            raise _refuse("session", "a session that synthesized the run takes no pass of it")
         # a task held already is served again
         with project.index.connect() as conn:
             held = conn.execute(
@@ -229,7 +263,8 @@ def paperreview_record(
     paper review task (`task_id`); a session that reviewed another pass of this segment (`session`);
     more than `MAX_FINDINGS_PER_PASS` (`findings`); a span that is empty, outside the manuscript or
     outside the leased segment (`quote_span`); a rationale or fix that is blank, long or copies the
-    manuscript (`rationale`, `fix`, `findings`). The task's content is the `input_blob`."""
+    manuscript (`rationale`, `fix`, `findings`); a run already synthesized
+    (`run_id`). The task's content is the `input_blob`."""
     with project.index.exclusive(), entering():
         project.index.sync()
         _require_reviewer(project, actor)
@@ -238,6 +273,8 @@ def paperreview_record(
             raise _refuse("task_id", "not a paper review task")
         leased = _parse_task(task, task_content(project, task))
         refuse_blocked(require_run(project, leased.run_id))
+        if _synthesized(project, leased.run_id):
+            raise _refuse("run_id", "the run is synthesized")
         if actor.session in _sessions_of_segment(project, leased.segment_id, besides=task_id):
             raise _refuse("session", "another pass of this segment is yours")
         if len(findings) > MAX_FINDINGS_PER_PASS:
@@ -312,7 +349,8 @@ def paperreview_synthesis_record(
     """Record what the synthesis does with the run's findings and return the number of actions.
     Refused, with nothing written: an actor that is not a reviewer-skill agent outside a pass
     (`actor`, `skill`, `session`); an unknown or unsegmented run (`run_id`); a run already
-    synthesized (`run_id`); a session that wrote a finding of the run (`session`); no action or too
+    synthesized (`run_id`); a pass task of the run not completed (`run_id`); a session that
+    ever held a pass of the run or wrote a finding of it (`session`); no action or too
     many (`actions`); an action naming a finding not of the run, or a merge whose target is not
     kept (`actions`); a rationale that copies the manuscript (`rationale`). The finding ids
     are the `input_blob`."""
@@ -328,11 +366,20 @@ def paperreview_synthesis_record(
                 text("SELECT 1 FROM paper_synthesis WHERE run_id = :r LIMIT 1"), {"r": run_id}
             ).first():
                 raise _refuse("run_id", "the run is synthesized")
+            open_pass = conn.execute(
+                text(
+                    "SELECT 1 FROM tasks WHERE kind = :k AND status != 'completed' "
+                    "AND refs LIKE :like LIMIT 1"
+                ),
+                {"k": PAPER_REVIEW_SEGMENT_TASK_KIND, "like": f'%"{run_id}"%'},
+            ).first()
             found = conn.execute(
                 text("SELECT finding_id, session FROM paper_findings WHERE run_id = :r"),
                 {"r": run_id},
             ).all()
-        if actor.session in {str(r[1]) for r in found}:
+        if open_pass is not None:
+            raise _refuse("run_id", "a pass of the run is not completed")
+        if actor.session in _run_sessions(project, run_id):
             raise _refuse("session", "a synthesis is of a session that reviewed nothing of the run")
         if not actions or len(actions) > MAX_ACTIONS:
             raise _refuse("actions", f"from 1 to {MAX_ACTIONS} actions")
@@ -362,7 +409,7 @@ def paperreview_synthesis_record(
 
 
 def refuse_reviewer_view(project: Project, run_id: str, session: str) -> None:
-    """Refuse the report of a run to a session that wrote a finding of it or holds one of its
+    """Refuse the report of a run to a session that wrote a finding of it or ever held one of its
     passes: a reviewer does not see the other passes' findings (independence of the passes, R-131).
     Refused with the field `session`. Read-only."""
     project.index.sync()
@@ -371,14 +418,7 @@ def refuse_reviewer_view(project: Project, run_id: str, session: str) -> None:
             text("SELECT 1 FROM paper_findings WHERE run_id = :r AND session = :s LIMIT 1"),
             {"r": run_id, "s": session},
         ).first()
-        held = conn.execute(
-            text(
-                "SELECT 1 FROM tasks WHERE kind = :k AND claim_session = :s "
-                "AND status = 'claimed' AND refs LIKE :like LIMIT 1"
-            ),
-            {"k": PAPER_REVIEW_SEGMENT_TASK_KIND, "s": session, "like": f'%"{run_id}"%'},
-        ).first()
-    if wrote is not None or held is not None:
+    if wrote is not None or session in _run_sessions(project, run_id):
         raise _refuse("session", "a reviewer of the run does not read its report")
 
 
