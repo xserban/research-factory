@@ -6,6 +6,7 @@ synthesis session, which reviewed nothing of the run, merges, regrades and drops
 engine outputs findings and coverage, never a score or a verdict (R-141)."""
 
 from factory.modules.contract import (
+    CheckRule,
     EventFamily,
     ModuleKind,
     ModuleSpec,
@@ -28,6 +29,10 @@ SPEC = ModuleSpec(
     ),
     task_kinds=default_task_kinds().kinds_of("paper_reviews"),
     regime=QualityRegime(1, "none", "unit", "none", "none", ()),
+    checks=(
+        CheckRule("paper-review-open-passes", ("warning", "warning", "warning")),
+        CheckRule("paper-review-finding-orphan", ("warning", "warning", "warning")),
+    ),
 )
 
 MODULE = RuleModule(SPEC)

@@ -39,7 +39,7 @@ from factory.services.paper_reviews import list_segments, require_run
 _RANK = {Severity.CRITICAL: 0, Severity.MAJOR: 1, Severity.MINOR: 2}
 
 
-def _passes(project: Project, run_id: str) -> tuple[int, int]:
+def passes_of(project: Project, run_id: str) -> tuple[int, int]:
     """The passes of the run done and open, from its tasks."""
     with project.index.connect() as conn:
         rows = conn.execute(
@@ -120,7 +120,7 @@ def paper_report(project: Project, run_id: str) -> PaperReport:
             )
         )
     listed.sort(key=lambda f: (_RANK[f.severity], f.span_start, f.span_end, f.finding_id))
-    done, open_ = _passes(project, run_id)
+    done, open_ = passes_of(project, run_id)
     gaps: list[tuple[int, int]] = (
         [] if gaps_json is None else [(int(a), int(b)) for a, b in json.loads(str(gaps_json))]
     )

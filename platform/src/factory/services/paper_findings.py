@@ -358,10 +358,32 @@ def paperreview_synthesis_record(
         return len(actions)
 
 
+def refuse_reviewer_view(project: Project, run_id: str, session: str) -> None:
+    """Refuse the report of a run to a session that wrote a finding of it or holds one of its
+    passes: a reviewer does not see the other passes' findings (independence of the passes, R-131).
+    Refused with the field `session`. Read-only."""
+    project.index.sync()
+    with project.index.connect() as conn:
+        wrote = conn.execute(
+            text("SELECT 1 FROM paper_findings WHERE run_id = :r AND session = :s LIMIT 1"),
+            {"r": run_id, "s": session},
+        ).first()
+        held = conn.execute(
+            text(
+                "SELECT 1 FROM tasks WHERE kind = :k AND claim_session = :s "
+                "AND status = 'claimed' AND refs LIKE :like LIMIT 1"
+            ),
+            {"k": PAPER_REVIEW_SEGMENT_TASK_KIND, "s": session, "like": f'%"{run_id}"%'},
+        ).first()
+    if wrote is not None or held is not None:
+        raise _refuse("session", "a reviewer of the run does not read its report")
+
+
 __all__ = [
     "FindingProposal",
     "paperreview_next",
     "paperreview_read",
     "paperreview_record",
     "paperreview_synthesis_record",
+    "refuse_reviewer_view",
 ]

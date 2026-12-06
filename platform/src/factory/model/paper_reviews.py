@@ -353,3 +353,29 @@ class PaperReport(StrictModel):
     dropped: list[str]
     coverage: ReportCoverage
     grounding: ReportGrounding
+
+
+class HubFinding(StrictModel):
+    """A finding as a page of an open run shows it; a confidential run has none of these."""
+
+    finding_id: str
+    kind: FindingKind
+    severity: Severity
+    span_start: int
+    span_end: int
+    rationale: str
+
+
+class HubRun(StrictModel):
+    """One run as the hub and the cross-project feed list it (R-143): ids, mode, horizon and
+    counts. `detail` is None for a confidential run, whose findings never leave it."""
+
+    run_id: str
+    manuscript_id: str
+    mode: ReviewMode
+    confidential: bool
+    horizon: str
+    segments: int
+    findings: int
+    by_severity: dict[str, int]
+    detail: list[HubFinding] | None

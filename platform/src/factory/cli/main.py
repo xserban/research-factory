@@ -34,6 +34,7 @@ from factory.cli.library import library_app
 from factory.cli.manuscripts import manuscript_app
 from factory.cli.organisation import consolidation_app, labels_app, terms_app
 from factory.cli.pages import pages_app
+from factory.cli.paperreview import paperreview_app
 from factory.cli.queue import queue_app
 from factory.cli.resume import resume_cmd
 from factory.cli.runs import adopt_cmd
@@ -603,6 +604,7 @@ app.add_typer(runs_app)
 runs_app.command("adopt")(adopt_cmd)
 app.add_typer(draft_app)
 app.add_typer(manuscript_app)
+app.add_typer(paperreview_app)
 app.add_typer(decide_app)
 app.add_typer(dashboard_app)
 app.add_typer(site_app)
