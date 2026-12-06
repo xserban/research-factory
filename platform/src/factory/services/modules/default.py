@@ -50,6 +50,7 @@ from factory.services.modules import (
     matching,
     mining,
     pages,
+    paper_reviews,
     portfolio,
     ranking,
     references,
@@ -79,7 +80,7 @@ def default_modules() -> ModuleRegistry:
         answers,
         chat_requests, files,
         evaluation, benchmark_ledger, directions, curation, decisions, develop, writing, briefing,
-        manuscripts,
+        manuscripts, paper_reviews,
     ]  # fmt: skip
     return ModuleRegistry(
         [*(m.MODULE for m in modules), retrieval.FEED_MODULE, retrieval.RUNNER_MODULE],

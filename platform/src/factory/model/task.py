@@ -23,6 +23,9 @@ DRAFT_SLOT_TASK_KIND = "draft_slot"
 tasks they are not part of the work the project counts."""
 MANUSCRIPT_VERIFY_TASK_KIND = "manuscript_verify"
 """The kind of the manuscript verification units; not counted, as the draft units are not."""
+PAPER_REVIEW_SEGMENT_TASK_KIND = "paper_review_segment"
+"""The kind of the paper review tasks (one per segment and reviewer pass); not counted, as the
+manuscript units are not."""
 CONSOLIDATE_TASK_KIND = "consolidate"
 """The kind of the consolidation tasks (one per candidate cluster)."""
 

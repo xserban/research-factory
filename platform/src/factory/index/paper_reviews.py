@@ -1,0 +1,283 @@
+"""Projection of paper review runs (slice R, plan R-A).
+
+`paper_runs` keeps one row per run, `paper_segments` its segments, `paper_findings` the located
+findings and `paper_synthesis` what the synthesis did with each. Nothing here holds a manuscript's
+text and nothing reads the library, so a rebuild on another computer folds the same rows.
+
+An act is folded only when it is consistent with what the services enforce; an event that fails
+this stays in the log and changes nothing (no service writes one, so it was written by hand):
+- A run is folded from a human, for a known manuscript and a fresh run id.
+- A segmentation is folded from an agent of the skill `rf-paper-review`, for a known run with none
+  yet and segment ids not used before.
+- A finding is folded from an agent of that skill, for a segmented run, a segment of that run, a
+  span inside the segment and a fresh finding id.
+- A synthesis is folded from an agent of that skill, for a segmented run with none yet, naming only
+  findings of the run, from a session that wrote none of the run's findings (R-131).
+
+Handlers are total: an event naming an unknown run changes nothing, never raises. A fold is atomic:
+its writes run in a savepoint, so a failure half way leaves nothing.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+
+from sqlalchemy import Column, Index, Integer, MetaData, String, Table, select, update
+from sqlalchemy import text as sql
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import SQLAlchemyError
+
+from factory.errors import FactoryError
+from factory.events.envelope import Event
+from factory.index.projection import Handler
+from factory.model.paper_reviews import (
+    REVIEW_SKILL,
+    PaperReviewFinding,
+    PaperReviewOpened,
+    PaperReviewSegmented,
+    PaperReviewSynthesized,
+)
+
+
+@dataclass(frozen=True)
+class PaperReviewTables:
+    runs: Table
+    segments: Table
+    findings: Table
+    synthesis: Table
+
+
+def paper_review_tables(metadata: MetaData) -> PaperReviewTables:
+    runs = Table(
+        "paper_runs",
+        metadata,
+        Column("run_id", String, primary_key=True),
+        Column("manuscript_id", String, nullable=False),
+        Column("mode", String, nullable=False),
+        Column("confidential", Integer, nullable=False),
+        Column("horizon", String, nullable=False),
+        Column("segmented", Integer, nullable=False),
+        Column("body_chars", Integer),
+        Column("covered", Integer),
+        Column("gaps", String),
+        Column("event_id", String, nullable=False),
+        Index("ix_paper_runs_manuscript", "manuscript_id"),
+    )
+    segments = Table(
+        "paper_segments",
+        metadata,
+        Column("segment_id", String, primary_key=True),
+        Column("run_id", String, nullable=False),
+        Column("ordinal", Integer, nullable=False),
+        Column("char_start", Integer, nullable=False),
+        Column("char_end", Integer, nullable=False),
+        Column("tier", String, nullable=False),
+        Column("label", String, nullable=False),
+        Column("event_id", String, nullable=False),
+        Index("ix_paper_segments_run", "run_id", "ordinal"),
+    )
+    findings = Table(
+        "paper_findings",
+        metadata,
+        Column("finding_id", String, primary_key=True),
+        Column("run_id", String, nullable=False),
+        Column("segment_id", String, nullable=False),
+        Column("kind", String, nullable=False),
+        Column("severity", String, nullable=False),
+        Column("span_start", Integer, nullable=False),
+        Column("span_end", Integer, nullable=False),
+        Column("rationale", String, nullable=False),
+        Column("fix", String),
+        Column("session", String, nullable=False),
+        Column("model", String),
+        Column("event_id", String, nullable=False),
+        Index("ix_paper_findings_run", "run_id"),
+    )
+    synthesis = Table(
+        "paper_synthesis",
+        metadata,
+        Column("run_id", String, primary_key=True),
+        Column("finding_id", String, primary_key=True),
+        Column("action", String, nullable=False),
+        Column("into", String),
+        Column("severity", String),
+        Column("rationale", String, nullable=False),
+        Column("session", String, nullable=False),
+        Column("event_id", String, nullable=False),
+    )
+    return PaperReviewTables(runs, segments, findings, synthesis)
+
+
+def paper_review_handlers(t: PaperReviewTables) -> dict[str, Handler]:
+    return {
+        "paper_review.opened": _total(_opened(t)),
+        "paper_review.segmented": _total(_segmented(t)),
+        "paper_review.finding": _total(_finding(t)),
+        "paper_review.synthesized": _total(_synthesized(t)),
+    }
+
+
+def _total(handler: Handler) -> Handler:
+    """A handler that cannot raise on what a log holds and folds all of an event or nothing."""
+
+    def total(conn: Connection, event: Event) -> None:
+        try:
+            with conn.begin_nested():
+                handler(conn, event)
+        except (
+            ValueError,
+            ArithmeticError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            IndexError,
+            FactoryError,
+            SQLAlchemyError,
+        ):
+            return
+
+    return total
+
+
+def _reviewer(event: Event) -> bool:
+    return event.actor.kind == "agent" and str(event.actor.skill).startswith(REVIEW_SKILL)
+
+
+def _segmented_run(t: PaperReviewTables, conn: Connection, run_id: str) -> bool:
+    row = conn.execute(select(t.runs.c.segmented).where(t.runs.c.run_id == run_id)).first()
+    return row is not None and bool(row[0])
+
+
+def _opened(t: PaperReviewTables) -> Handler:
+    def opened(conn: Connection, event: Event) -> None:
+        p = PaperReviewOpened.model_validate(event.payload)
+        if event.actor.kind != "human":
+            return
+        if not conn.execute(
+            sql("SELECT 1 FROM manuscripts WHERE manuscript_id = :m"), {"m": p.manuscript_id}
+        ).first():
+            return
+        if conn.execute(select(t.runs.c.run_id).where(t.runs.c.run_id == p.run_id)).first():
+            return
+        conn.execute(
+            t.runs.insert().values(
+                run_id=p.run_id,
+                manuscript_id=p.manuscript_id,
+                mode=p.mode.value,
+                confidential=int(p.confidential),
+                horizon=p.horizon,
+                segmented=0,
+                event_id=event.id,
+            )
+        )
+
+    return opened
+
+
+def _segmented(t: PaperReviewTables) -> Handler:
+    def segmented(conn: Connection, event: Event) -> None:
+        p = PaperReviewSegmented.model_validate(event.payload)
+        if not _reviewer(event):
+            return
+        row = conn.execute(select(t.runs.c.segmented).where(t.runs.c.run_id == p.run_id)).first()
+        if row is None or row[0]:
+            return
+        ids = [s.segment_id for s in p.segments]
+        used = select(t.segments.c.segment_id).where(t.segments.c.segment_id.in_(ids))
+        if conn.execute(used.limit(1)).first():
+            return
+        for ordinal, s in enumerate(p.segments, start=1):
+            conn.execute(
+                t.segments.insert().values(
+                    segment_id=s.segment_id,
+                    run_id=p.run_id,
+                    ordinal=ordinal,
+                    char_start=s.start,
+                    char_end=s.end,
+                    tier=s.tier.value,
+                    label=s.label,
+                    event_id=event.id,
+                )
+            )
+        conn.execute(
+            update(t.runs)
+            .where(t.runs.c.run_id == p.run_id)
+            .values(
+                segmented=1,
+                body_chars=p.body_chars,
+                covered=p.covered,
+                gaps=json.dumps([[g.start, g.end] for g in p.gaps]),
+            )
+        )
+
+    return segmented
+
+
+def _finding(t: PaperReviewTables) -> Handler:
+    def finding(conn: Connection, event: Event) -> None:
+        p = PaperReviewFinding.model_validate(event.payload)
+        if not _reviewer(event) or not _segmented_run(t, conn, p.run_id):
+            return
+        seg = conn.execute(
+            select(t.segments.c.char_start, t.segments.c.char_end).where(
+                t.segments.c.segment_id == p.segment_id, t.segments.c.run_id == p.run_id
+            )
+        ).first()
+        if seg is None or p.quote_span[0] < seg[0] or p.quote_span[1] > seg[1]:
+            return
+        if conn.execute(
+            select(t.findings.c.finding_id).where(t.findings.c.finding_id == p.finding_id)
+        ).first():
+            return
+        conn.execute(
+            t.findings.insert().values(
+                finding_id=p.finding_id,
+                run_id=p.run_id,
+                segment_id=p.segment_id,
+                kind=p.kind.value,
+                severity=p.severity.value,
+                span_start=p.quote_span[0],
+                span_end=p.quote_span[1],
+                rationale=p.rationale,
+                fix=p.fix,
+                session=event.actor.session,
+                model=event.actor.model,
+                event_id=event.id,
+            )
+        )
+
+    return finding
+
+
+def _synthesized(t: PaperReviewTables) -> Handler:
+    def synthesized(conn: Connection, event: Event) -> None:
+        p = PaperReviewSynthesized.model_validate(event.payload)
+        if not _reviewer(event) or not _segmented_run(t, conn, p.run_id):
+            return
+        if conn.execute(
+            select(t.synthesis.c.run_id).where(t.synthesis.c.run_id == p.run_id).limit(1)
+        ).first():
+            return
+        f = t.findings.c
+        rows = conn.execute(select(f.finding_id, f.session).where(f.run_id == p.run_id)).all()
+        known = {str(r[0]) for r in rows}
+        if event.actor.session in {str(r[1]) for r in rows}:
+            return
+        if any(a.finding_id not in known for a in p.actions):
+            return
+        for a in p.actions:
+            conn.execute(
+                t.synthesis.insert().values(
+                    run_id=p.run_id,
+                    finding_id=a.finding_id,
+                    action=a.action.value,
+                    into=a.into,
+                    severity=None if a.severity is None else a.severity.value,
+                    rationale=a.rationale,
+                    session=event.actor.session,
+                    event_id=event.id,
+                )
+            )
+
+    return synthesized

@@ -20,6 +20,7 @@ from factory.model.task import (
     HYPOTHESIS_REVIEW_TASK_KIND,
     INTUITION_TASK_KIND,
     MANUSCRIPT_VERIFY_TASK_KIND,
+    PAPER_REVIEW_SEGMENT_TASK_KIND,
     TASK_KIND_RE,
     TASK_LEASE,
     ReportedUsage,
@@ -273,7 +274,7 @@ def task_counts(project: Project) -> TaskCounts:
         rows = conn.execute(
             text(
                 "SELECT task_id, status, lease_until FROM tasks "
-                "WHERE kind NOT IN (:layer, :review, :org, :slot, :verify, :manuscript)"
+                "WHERE kind NOT IN (:layer, :review, :org, :slot, :verify, :manuscript, :paper)"
             ),
             {
                 "layer": INTUITION_TASK_KIND,
@@ -282,6 +283,7 @@ def task_counts(project: Project) -> TaskCounts:
                 "slot": DRAFT_SLOT_TASK_KIND,
                 "verify": DRAFT_VERIFY_TASK_KIND,
                 "manuscript": MANUSCRIPT_VERIFY_TASK_KIND,
+                "paper": PAPER_REVIEW_SEGMENT_TASK_KIND,
             },
         ).all()
     counts = {"open": 0, "claimed": 0, "expired": 0, "completed": 0, "abandoned": 0}
