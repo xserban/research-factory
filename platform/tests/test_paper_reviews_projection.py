@@ -108,7 +108,7 @@ def forged_run(project: Project, tmp_path: Path) -> str:
 def test_tables_are_omitted_when_empty_and_version_is_bumped() -> None:
     assert set(TABLES) <= OMITTED_WHEN_EMPTY
     assert set(TABLES) <= set(default_projection().metadata.tables)
-    assert PROJECTION_VERSION == "98"
+    assert PROJECTION_VERSION == "99"
 
 
 def test_a_log_without_reviews_keeps_its_state_hash(project: Project) -> None:

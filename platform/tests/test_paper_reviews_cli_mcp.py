@@ -143,3 +143,32 @@ def test_cli_report_is_not_written_under_the_project(
     inside = project.paths.dir / "report.json"
     code, _ = _run(settings.root, "paperreview", "report", run, "--out", str(inside))
     assert code != 0 and not inside.exists()
+
+
+@pytest.mark.anyio
+async def test_ground_tool_records_a_lookup_and_the_report_shows_it(
+    settings: Settings,
+    project: Project,
+    clock: FixedClock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_skill(settings, "rf-paper-review")
+    run = _open(settings.root, manuscript(project, tmp_path), "--mode", "own")
+    _session(monkeypatch, S2)
+    async with open_session(settings, clock) as client:
+        done = await client.call(
+            "paperreview_ground", project="demo", run_id=run, terms=["zebra quantum"], **AS
+        )
+        assert done["ok"] is True, done
+        term = done["data"]["terms"][0]
+        assert term["works"] == [] and term["statement"] == "not in this corpus"
+        bad = await client.call(
+            "paperreview_ground", project="demo", run_id=run, terms=[BODY[3:40]], **AS
+        )
+        assert bad["ok"] is False and "terms" in str(bad)
+    code, out = _run(settings.root, "paperreview", "report", run)
+    assert code == 0 and "not in this corpus" in out and "Absence from this corpus" in out
+    assert BODY[3:23] not in out
+    code, out = _run(settings.root, "paperreview", "status", run)
+    assert code == 0 and "grounding: 1 term(s), 1 not in this corpus" in out

@@ -136,6 +136,8 @@ def paperreview_status_cmd(
                 f"segments: {c.segments}; covered {c.covered} of {c.body_chars} characters; "
                 f"gaps {len(c.gaps)}",
                 f"passes: {c.passes_done} done, {c.passes_open} open",
+                f"grounding: {len(built.grounding.terms)} term(s), "
+                f"{sum(1 for t in built.grounding.terms if t.statement)} not in this corpus",
                 f"findings: {c.findings} (kept {c.kept}, merged {c.merged}, dropped {c.dropped}, "
                 f"pending {c.pending}); synthesized: {'yes' if built.synthesized else 'no'}",
             ]
@@ -160,7 +162,8 @@ def paperreview_report_cmd(
         Path | None, typer.Option("--out", help="Write here, not to stdout; not under the project.")
     ] = None,
 ) -> None:
-    """The report of a run, as JSON: findings by severity, coverage and grounding counts."""
+    """The report of a run, as JSON: findings by severity, coverage, the grounding counts and, under
+    `grounding`, the uncited corpus works found per looked-up term with the corpus horizon."""
     from factory.cli.main import _reporting_errors, _resolve_project, _state
 
     state = _state(ctx)

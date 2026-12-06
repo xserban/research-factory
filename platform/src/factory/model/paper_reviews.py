@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from datetime import date
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
@@ -35,6 +35,18 @@ MAX_RATIONALE = 1200
 MAX_FIX = 600
 MAX_ACTIONS = 5000
 MAX_FLAG_OFFSETS = 20
+MAX_GROUND_TERMS = 10
+"""Task or method terms one grounding lookup takes."""
+MAX_TERM_CHARS = 80
+MAX_GROUND_RESULTS = 10
+"""Uncited works kept per term."""
+NOT_IN_CORPUS: Final = "not in this corpus"
+"""The fixed wording for a term with no result; an agent cannot upgrade it to a claim of absence."""
+ABSENCE_NOTICE = (
+    "Absence from this corpus is not absence from the literature; searched sources and dates:"
+)
+"""The fixed sentence the report puts before the searched sources and their dates (IDEA-144)."""
+MAX_SOURCES = 50
 """The first start offsets of a flagged kind that an event keeps; the count states the rest."""
 
 RunId = Annotated[str, Field(pattern=RUN_ID_RE)]
@@ -268,6 +280,46 @@ class PaperReviewSynthesized(StrictModel):
         return self
 
 
+class GroundedTerm(StrictModel):
+    """One term of a grounding lookup and the ids of the corpus works it found that the manuscript
+    does not cite. `statement` is the fixed wording `not in this corpus` exactly when none was
+    found. Ids only: no title, no text of the manuscript."""
+
+    term: str = Field(min_length=1, max_length=MAX_TERM_CHARS)
+    work_ids: list[str] = Field(default_factory=list, max_length=MAX_GROUND_RESULTS)
+    statement: Literal["not in this corpus"] | None = None
+
+    @model_validator(mode="after")
+    def _statement_follows_the_results(self) -> Self:
+        if not self.term.strip():
+            raise ValueError("a term is not blank")
+        if len(set(self.work_ids)) != len(self.work_ids):
+            raise ValueError("a work is listed once per term")
+        if (self.statement is not None) != (not self.work_ids):
+            raise ValueError("the wording `not in this corpus` goes with no result, and only then")
+        return self
+
+
+class PaperReviewGrounded(StrictModel):
+    """A grounding lookup (spec step 5, ruling 7): the terms an agent read from the manuscript, the
+    uncited corpus works found for each, and the corpus horizon (latest search date per source)
+    when it ran. It creates no finding: the reviewer decides."""
+
+    run_id: str = Field(pattern=RUN_ID_RE)
+    terms: list[GroundedTerm] = Field(min_length=1, max_length=MAX_GROUND_TERMS)
+    horizon: dict[str, str] = Field(default_factory=dict, max_length=MAX_SOURCES)
+
+    @model_validator(mode="after")
+    def _is_coherent(self) -> Self:
+        if len({t.term.casefold() for t in self.terms}) != len(self.terms):
+            raise ValueError("a term is looked up once")
+        for source, day in self.horizon.items():
+            if not source.strip() or len(source) > MAX_LABEL:
+                raise ValueError("a source is a short name")
+            _is_a_date(day)
+        return self
+
+
 # --- Read models ---
 
 
@@ -405,11 +457,35 @@ class DerivedFinding(StrictModel):
     derived: bool = True
 
 
+class GroundedWork(StrictModel):
+    """A corpus work the manuscript does not cite, as the report lists it: id, title and year from
+    the work record, never text of the manuscript."""
+
+    work_id: str
+    title: str
+    year: int | None = None
+
+
+class ReportGroundedTerm(StrictModel):
+    """One looked-up term and the uncited works found; `statement` is `not in this corpus` when
+    there are none."""
+
+    term: str
+    works: list[GroundedWork]
+    statement: str | None = None
+
+
 class ReportGrounding(StrictModel):
-    """Counts read from the manuscript verification tables (R-C): no new event."""
+    """Counts read from the manuscript verification tables (R-C), and the novelty and baseline
+    lookups of the run. `terms` lists, per term, uncited corpus works: candidates for a
+    `missing-baseline` or `novelty` finding, never findings themselves. `searched` is the corpus
+    horizon of the latest lookup; `notice` the fixed sentence about absence."""
 
     verdicts: dict[str, int]
     unresolved_citations: int
+    terms: list[ReportGroundedTerm] = Field(default_factory=list)
+    searched: dict[str, str] = Field(default_factory=dict)
+    notice: str | None = None
 
 
 class PaperReport(StrictModel):

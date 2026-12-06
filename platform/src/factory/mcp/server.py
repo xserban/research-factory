@@ -182,6 +182,7 @@ from factory.services import onion as onion_service
 from factory.services import outline as outline_service
 from factory.services import pages as pages_service
 from factory.services import paper_findings as paper_findings_service
+from factory.services import paper_ground as paper_ground_service
 from factory.services import paper_profile as paper_profile_service
 from factory.services import paper_report as paper_report_service
 from factory.services import paper_reviews as paper_reviews_service
@@ -6925,7 +6926,7 @@ def build_server(
         return _reply(project, covering, include_work_ids=False)
 
     # --- Paper review (slice R) -------------------------------------------------------------
-    # Six tools. A run is opened and its report printed by the researcher, at the command line; an
+    # Seven tools. A run is opened and its report printed by the researcher, at the command line; an
     # agent segments, reviews or synthesises, each under the skill `rf-paper-review`. Manuscript
     # text reaches an agent only through `paperreview_read`, as data. No tool carries a verdict,
     # a score or an accept or reject (R-141). Every tool is refused to a pass session.
@@ -7044,6 +7045,43 @@ def build_server(
         return _reply(project, record, include_work_ids=False)
 
     @server.tool()
+    def paperreview_ground(
+        project: str, run_id: str, terms: list[str], role: str, model: str, skill: str
+    ) -> dict[str, JsonValue]:
+        """Look up the task and method terms you read in the manuscript of the run `run_id`
+        (1 to 10 terms of at most 80 characters, in your own words: a term copying 20 or more
+        characters of the manuscript is refused) in this project's corpus, as phrases. Returns,
+        per term, the corpus works the manuscript does NOT cite (`work_id`, `title`, `year`, at
+        most 10) or the fixed wording `not in this corpus`, and the corpus horizon (latest search
+        date per source). The lookup is recorded and creates no finding: you decide whether a
+        listed work is a `missing-baseline` or `novelty` finding, and you never write that
+        anything does not exist. Pass `rf-paper-review` as `skill`. Any role; refused to a session
+        that joined a pass."""
+
+        def ground() -> JsonValue:
+            opened = open_project(settings, project, session=session, clock=clock)
+            _refuse_pass_session(opened)
+            actor = make_agent_actor(settings, session, role, model, skill)
+            done = paper_ground_service.paperreview_ground(opened, run_id, terms, actor=actor)
+            data: dict[str, JsonValue] = {
+                "terms": [
+                    {
+                        "term": g.term,
+                        "works": [
+                            {"work_id": w.work_id, "title": w.title, "year": w.year}
+                            for w in g.works
+                        ],
+                        "statement": g.statement,
+                    }
+                    for g in done.terms
+                ],
+                "horizon": dict(done.horizon),
+            }
+            return _withheld(opened, data, include_work_ids=False)
+
+        return _reply(project, ground, include_work_ids=False)
+
+    @server.tool()
     def paperreview_synthesis_record(
         project: str,
         run_id: str,
@@ -7073,9 +7111,10 @@ def build_server(
     @server.tool()
     def paperreview_report(project: str, run_id: str) -> dict[str, JsonValue]:
         """The report of a run: findings by severity then location, merged and dropped ones
-        listed, a coverage block (segments, passes, gaps) and the manuscript's citation counts.
-        No score and no recommendation. Read-only. Refused to a session that joined a pass, and
-        to a session that wrote a finding of the run or holds one of its passes."""
+        listed, a coverage block (segments, passes, gaps), the manuscript's citation counts and the
+        grounding lookups (uncited corpus works per term, with the corpus horizon). No score and no
+        recommendation. Read-only. Refused to a session that joined a pass, and to a session that
+        wrote a finding of the run or holds one of its passes."""
 
         def reporting() -> JsonValue:
             opened = open_project(settings, project, session=session, clock=clock)

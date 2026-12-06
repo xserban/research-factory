@@ -13,6 +13,10 @@ Invariants:
   are listed from the manuscript service, which records none: the report says `none recorded`.
 - Unresolved cited keys are listed as `derived_findings` of kind `reference`: keys and sentence
   ordinals only, marked derived, counted apart from the reviewers' findings.
+- The grounding block lists, per looked-up term, the corpus works the manuscript does not cite
+  (id, title, year from the work record) and the fixed wording `not in this corpus` for a term
+  with none, then the fixed sentence on absence with the searched sources and dates of the latest
+  lookup. It creates no finding. A term looked up again is shown by its latest lookup.
 - A synthesis never deletes a finding: kept findings are listed, merged ones sit under their
   target, dropped ones are listed by id. Before a synthesis every finding is `pending`.
 """
@@ -26,11 +30,14 @@ from sqlalchemy import text
 
 from factory.model.manuscripts import CitationState
 from factory.model.paper_reviews import (
+    ABSENCE_NOTICE,
     DerivedFinding,
     FindingKind,
+    GroundedWork,
     PaperReport,
     ReportCoverage,
     ReportFinding,
+    ReportGroundedTerm,
     ReportGrounding,
     ReportIngest,
     Severity,
@@ -40,6 +47,7 @@ from factory.model.task import PAPER_REVIEW_SEGMENT_TASK_KIND, TaskStatus
 from factory.services.context import Project
 from factory.services.manuscript_report import manuscript_report
 from factory.services.manuscripts import citation_rows, sentence_rows
+from factory.services.paper_ground import described_works
 from factory.services.paper_reviews import list_segments, require_run
 
 _RANK = {Severity.CRITICAL: 0, Severity.MAJOR: 1, Severity.MINOR: 2}
@@ -163,7 +171,7 @@ def paper_report(project: Project, run_id: str) -> PaperReport:
         findings=listed,
         dropped=sorted(dropped),
         coverage=coverage,
-        grounding=_grounding(project, run.manuscript_id),
+        grounding=_grounding(project, run_id, run.manuscript_id),
         ingest=ReportIngest(flags=run.flags, confirmed=run.confirmed),
         derived_findings=derived,
     )
@@ -188,17 +196,64 @@ def _derived_references(project: Project, manuscript_id: str) -> list[DerivedFin
     ]
 
 
-def _grounding(project: Project, manuscript_id: str) -> ReportGrounding:
+def _grounded_terms(
+    project: Project, run_id: str
+) -> tuple[list[ReportGroundedTerm], dict[str, str]]:
+    """The latest lookup of each term of the run, in the order first looked up, and the corpus
+    horizon of the latest lookup."""
+    with project.index.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT term, work_ids, statement, horizon FROM paper_groundings "
+                "WHERE run_id = :r ORDER BY event_id, ordinal"
+            ),
+            {"r": run_id},
+        ).all()
+    latest: dict[str, tuple[list[str], str | None]] = {}
+    horizon: dict[str, str] = {}
+    for term, work_ids, statement, horizon_json in rows:
+        key = str(term).casefold()
+        latest[key] = (
+            [str(w) for w in json.loads(str(work_ids))],
+            None if statement is None else str(statement),
+        )
+        horizon = {str(s): str(d) for s, d in json.loads(str(horizon_json)).items()}
+    first = list(dict.fromkeys(str(r[0]).casefold() for r in rows))
+    names = {str(r[0]).casefold(): str(r[0]) for r in rows}
+    terms = [
+        ReportGroundedTerm(
+            term=names[k],
+            works=[
+                GroundedWork(work_id=w.work_id, title=w.title, year=w.year)
+                for w in described_works(project, latest[k][0])
+            ],
+            statement=latest[k][1],
+        )
+        for k in first
+    ]
+    return terms, horizon
+
+
+def _grounding(project: Project, run_id: str, manuscript_id: str) -> ReportGrounding:
     """The manuscript's verification verdicts and unresolved citations, read from the tables
-    `manuscript_verify` and `resolve_citations` already fill."""
+    `manuscript_verify` and `resolve_citations` already fill, and the run's grounding lookups."""
     verdicts = manuscript_report(project, manuscript_id).verdicts
     unresolved = sum(
         1
         for c in citation_rows(project, manuscript_id).values()
         if c.state is CitationState.UNRESOLVED
     )
+    terms, horizon = _grounded_terms(project, run_id)
+    notice = None
+    if terms:
+        searched = "; ".join(f"{s} {d}" for s, d in sorted(horizon.items())) or "none recorded"
+        notice = f"{ABSENCE_NOTICE} {searched}"
     return ReportGrounding(
-        verdicts=dict(sorted(Counter(verdicts).items())), unresolved_citations=unresolved
+        verdicts=dict(sorted(Counter(verdicts).items())),
+        unresolved_citations=unresolved,
+        terms=terms,
+        searched=dict(sorted(horizon.items())),
+        notice=notice,
     )
 
 

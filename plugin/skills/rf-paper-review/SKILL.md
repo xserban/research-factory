@@ -62,7 +62,18 @@ Reviews one segment per pass, independently of other passes.
    offsets of the span it is about, a `rationale` in your words and, where you can, a `fix`. An empty
    list says the pass found nothing; do not pad it. Precision matters more than count: skip taste,
    and do not flag text that is correct.
-4. Must not: read another pass's findings (`paperreview_report` is refused to you), review a
+4. Ground novelty and baselines with `paperreview_ground` (once the segments are read, in any
+   role): pass the task and method terms you read, in your own words (1 to 10 terms of at most 80
+   characters; a term copying 20 or more characters of the manuscript is refused), each a phrase
+   such as "protein folding"; give synonyms as separate terms. It returns, per term, the corpus
+   works the manuscript does not cite (id, title, year) and the corpus horizon, and records the
+   lookup. It creates no finding: you decide whether a listed work is a `missing-baseline` or
+   `novelty` finding, and you read the work before you say it matters. A term with no result comes
+   back as `not in this corpus`: use exactly that wording, add the searched sources and dates the
+   tool returned, and never write that something does not exist, was never done or is the first.
+   The report's `grounding` block repeats the lookups and the sentence that absence from the corpus
+   is not absence from the literature.
+5. Must not: read another pass's findings (`paperreview_report` is refused to you), review a
    second pass of a segment you already reviewed, or synthesise any run you reviewed.
 
 ## Role: synthesiser
@@ -74,8 +85,9 @@ Merges, regrades and drops findings of a run that is fully reviewed.
 2. Record one action per finding you touch with `paperreview_synthesis_record`: `keep`
    (optionally regrade with `severity`), `merge` into a kept finding (the same issue found twice),
    or `drop`; each with a `rationale`. Nothing is deleted: every finding stays in the log.
-3. Where a claim needs outside grounding, use `corpus_search` and say what the corpus lacks rather
-   than what does not exist.
+3. Where a claim needs outside grounding, use `paperreview_ground` (or `corpus_search`) and say
+   what the corpus lacks (`not in this corpus`, with the sources and dates) rather than what does
+   not exist.
 4. Must not: add a finding, set a verdict or score, or synthesise a run whose passes you reviewed.
 
 ## Done when

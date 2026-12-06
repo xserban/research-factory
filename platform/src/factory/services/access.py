@@ -327,6 +327,7 @@ TOOL_PERMISSIONS: Mapping[str, Permission] = {
     "paperreview_next": Permission.WORK_RUN,
     "paperreview_read": Permission.PROJECT_READ,
     "paperreview_record": Permission.WORK_RUN,
+    "paperreview_ground": Permission.WORK_RUN,
     "paperreview_synthesis_record": Permission.WORK_RUN,
     "paperreview_report": Permission.PROJECT_READ,
     "merge_revert": Permission.WORK_RUN,

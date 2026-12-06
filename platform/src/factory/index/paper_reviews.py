@@ -15,6 +15,8 @@ this stays in the log and changes nothing (no service writes one, so it was writ
 - A tier override is folded from a human, for a segment of a known run none of whose tasks was
   claimed, and sets the segment's tier.
 - A segmentation, finding or synthesis of a run with unconfirmed flags is not folded.
+- A grounding lookup is folded from an agent of that skill, for a known run not blocked by
+  unconfirmed flags, with a fresh event; the latest lookup of a term is the one in force.
 - A synthesis is folded from an agent of that skill, for a segmented run with none yet, naming only
   findings of the run, from a session that wrote none of the run's findings (R-131).
 
@@ -39,6 +41,7 @@ from factory.model.paper_reviews import (
     REVIEW_SKILL,
     PaperReviewConfirmed,
     PaperReviewFinding,
+    PaperReviewGrounded,
     PaperReviewOpened,
     PaperReviewSegmented,
     PaperReviewSynthesized,
@@ -52,6 +55,7 @@ class PaperReviewTables:
     segments: Table
     findings: Table
     synthesis: Table
+    groundings: Table
 
 
 def paper_review_tables(metadata: MetaData) -> PaperReviewTables:
@@ -115,7 +119,20 @@ def paper_review_tables(metadata: MetaData) -> PaperReviewTables:
         Column("session", String, nullable=False),
         Column("event_id", String, nullable=False),
     )
-    return PaperReviewTables(runs, segments, findings, synthesis)
+    groundings = Table(
+        "paper_groundings",
+        metadata,
+        Column("event_id", String, primary_key=True),
+        Column("run_id", String, nullable=False),
+        Column("term", String, nullable=False),
+        Column("ordinal", Integer, primary_key=True),
+        Column("work_ids", String, nullable=False),
+        Column("statement", String),
+        Column("horizon", String, nullable=False),
+        Column("session", String, nullable=False),
+        Index("ix_paper_groundings_run", "run_id", "event_id", "ordinal"),
+    )
+    return PaperReviewTables(runs, segments, findings, synthesis, groundings)
 
 
 def paper_review_handlers(t: PaperReviewTables) -> dict[str, Handler]:
@@ -124,6 +141,7 @@ def paper_review_handlers(t: PaperReviewTables) -> dict[str, Handler]:
         "paper_review.segmented": _total(_segmented(t)),
         "paper_review.finding": _total(_finding(t)),
         "paper_review.synthesized": _total(_synthesized(t)),
+        "paper_review.grounded": _total(_grounded(t)),
         "paper_review.confirmed": _total(_confirmed(t)),
         "paper_review.tier_set": _total(_tier_set(t)),
     }
@@ -303,6 +321,32 @@ def _synthesized(t: PaperReviewTables) -> Handler:
             )
 
     return synthesized
+
+
+def _grounded(t: PaperReviewTables) -> Handler:
+    def grounded(conn: Connection, event: Event) -> None:
+        p = PaperReviewGrounded.model_validate(event.payload)
+        if not _reviewer(event):
+            return
+        known = conn.execute(select(t.runs.c.run_id).where(t.runs.c.run_id == p.run_id)).first()
+        if known is None or _blocked(t, conn, p.run_id):
+            return
+        horizon = json.dumps(dict(sorted(p.horizon.items())))
+        for ordinal, g in enumerate(p.terms, start=1):
+            conn.execute(
+                t.groundings.insert().values(
+                    event_id=event.id,
+                    run_id=p.run_id,
+                    term=g.term,
+                    ordinal=ordinal,
+                    work_ids=json.dumps(g.work_ids),
+                    statement=g.statement,
+                    horizon=horizon,
+                    session=event.actor.session,
+                )
+            )
+
+    return grounded
 
 
 def _confirmed(t: PaperReviewTables) -> Handler:
