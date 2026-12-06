@@ -69,6 +69,7 @@ COUNT_SOURCES: tuple[CountSource, ...] = (
     CountSource("hub-trace", "factory.services.hub_trace", "trace figure", _E),
     CountSource("appraisal-report", "factory.services.appraisal_report", "appraisal counts", _E),
     CountSource("manuscript-report", "factory.services.manuscript_report", "manuscript counts", _E),
+    CountSource("paper-report", "factory.services.paper_report", "paper review counts", _E),
     CountSource(
         "label-trace",
         "factory.services.label_trace",

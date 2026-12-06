@@ -56,9 +56,11 @@ def refused(project: Project, field: str, call: object) -> None:
     assert log_size(project) == size
 
 
-def segmented(project: Project, tmp_path: Path, tier: Tier = Tier.STANDARD) -> tuple[str, str, str]:
+def segmented(
+    project: Project, tmp_path: Path, tier: Tier = Tier.STANDARD, body: str = BODY
+) -> tuple[str, str, str]:
     """A segmented run with one segment `[0, 100)`: `(manuscript_id, run_id, segment_id)`."""
-    msc, run = opened(project, tmp_path)
+    msc, run = opened(project, tmp_path, body=body)
     record_segmentation(project, run, [SegmentProposal(0, 100, tier, "Intro")], actor=segmenter())
     return msc, run, list_segments(project, run)[0].segment_id
 
@@ -308,7 +310,8 @@ def test_a_session_that_held_a_pass_never_synthesises_the_run(
     keep = SynthesisEntry(finding_id=a, action=SynthesisAction.KEEP, rationale="Stands.")
     # a third session that only held and released a pass, and one that completed with no finding
     third = reviewer("01JZ9Q3K5M7N8P0R2S4T6V8W1C")
-    _, run2, _ = segmented(project, tmp_path, Tier.STANDARD)
+    # a second manuscript (the library refuses the same bytes twice)
+    _, run2, _ = segmented(project, tmp_path, Tier.STANDARD, body=BODY + " A last remark.")
     task = paperreview_next(project, run2, actor=third)
     assert task is not None
     release_task(project, third, task.task_id, "not mine")

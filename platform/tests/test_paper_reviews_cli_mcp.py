@@ -61,6 +61,7 @@ async def test_segment_review_synthesise_and_report_flow(
         read = await client.call(
             "paperreview_read", project="demo", run_id=run, segment_id=task["segment_id"], **AS
         )
+        assert read["ok"] is True, read
         assert read["data"]["text"] == BODY
         rec = await client.call(
             "paperreview_record",

@@ -133,19 +133,19 @@ def test_segmentation_records_segments_coverage_and_tasks(project: Project, tmp_
     result = record_segmentation(
         project,
         run,
-        proposals((0, 100, Tier.LIGHT), (90, 200, Tier.DEEP), (210, n, Tier.STANDARD)),
+        proposals((0, 60, Tier.LIGHT), (50, 120, Tier.DEEP), (130, n, Tier.STANDARD)),
         actor=segmenter(),
     )
     assert len(result.segment_ids) == 3
     assert result.body_chars == n
-    assert result.covered == n - 10  # a gap of ten characters at [200, 210)
-    assert result.gaps == [(200, 210)]
+    assert result.covered == n - 10  # a gap of ten characters at [120, 130)
+    assert result.gaps == [(120, 130)]
     assert len(result.task_ids) == 4  # light 1 + deep 2 + standard 1
     segs = list_segments(project, run)
     assert [(s.ordinal, s.start, s.end, s.tier) for s in segs] == [
-        (1, 0, 100, Tier.LIGHT),
-        (2, 90, 200, Tier.DEEP),
-        (3, 210, n, Tier.STANDARD),
+        (1, 0, 60, Tier.LIGHT),
+        (2, 50, 120, Tier.DEEP),
+        (3, 130, n, Tier.STANDARD),
     ]
     got = get_run(project, run)
     assert got is not None and got.segmented

@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import text
 
 from factory.errors import FactoryValidationError
+from factory.events.envelope import Actor
 from factory.model.paper_reviews import (
     ABSENCE_NOTICE,
     NOT_IN_CORPUS,
@@ -26,11 +27,17 @@ from tests.paper_review_helpers import BODY, forge, opened, reviewer, rows
 from tests.test_corpus_search import _convert
 
 RUN_ID = "prv_01JZ9Q3K5M7N8P0R2S4T6V8W9A"
+# a session that joined no pass: the `screened` world's screeners hold S2 (R-20)
+GROUND_SESSION = "01JZ9Q3K5M7N8P0R2S4T6V8W2G"
+
+
+def _grounder() -> Actor:
+    return reviewer(GROUND_SESSION)
 
 
 def _ground(project: Project, tmp_path: Path, terms: list[str]) -> tuple[str, GroundedResult]:
     _, run = opened(project, tmp_path)
-    return run, paperreview_ground(project, run, terms, actor=reviewer())
+    return run, paperreview_ground(project, run, terms, actor=_grounder())
 
 
 def test_model_wording_follows_the_results() -> None:
@@ -72,7 +79,7 @@ def test_cited_works_are_left_out(
     run, first = _ground(project, tmp_path, ["transformer attention"])
     cited = {first.terms[0].works[0].work_id}
     monkeypatch.setattr(paper_ground, "cited_work_ids", lambda _p, _m: cited)
-    second = paperreview_ground(project, run, ["transformer attention"], actor=reviewer())
+    second = paperreview_ground(project, run, ["transformer attention"], actor=_grounder())
     assert cited.isdisjoint(w.work_id for w in second.terms[0].works)
 
 
@@ -92,7 +99,7 @@ def test_bad_terms_are_refused_and_write_nothing(
     _, run = opened(project, tmp_path)
     before = rows(project, "paper_groundings")
     with pytest.raises(FactoryValidationError) as err:
-        paperreview_ground(project, run, terms, actor=reviewer())
+        paperreview_ground(project, run, terms, actor=_grounder())
     assert err.value.issues[0].field == "terms"
     assert rows(project, "paper_groundings") == before
 
@@ -101,7 +108,7 @@ def test_a_term_copying_the_manuscript_is_refused(project: Project, tmp_path: Pa
     _, run = opened(project, tmp_path)
     copied = BODY[3:40]
     with pytest.raises(FactoryValidationError) as err:
-        paperreview_ground(project, run, [copied], actor=reviewer())
+        paperreview_ground(project, run, [copied], actor=_grounder())
     assert BODY[3:23] not in str(err.value.issues)
     assert rows(project, "paper_groundings") == []
 
@@ -112,10 +119,13 @@ def test_actor_and_run_are_checked(project: Project, tmp_path: Path) -> None:
         paperreview_ground(project, run, ["attention"], actor=project.human_actor())
     with pytest.raises(FactoryValidationError):
         paperreview_ground(
-            project, run, ["attention"], actor=reviewer(skill="rf-screening@1a2b3c4d")
+            project,
+            run,
+            ["attention"],
+            actor=reviewer(GROUND_SESSION, skill="rf-screening@1a2b3c4d"),
         )
     with pytest.raises(FactoryValidationError):
-        paperreview_ground(project, RUN_ID, ["attention"], actor=reviewer())
+        paperreview_ground(project, RUN_ID, ["attention"], actor=_grounder())
     assert rows(project, "paper_groundings") == []
 
 
@@ -145,7 +155,8 @@ def test_report_block_lists_terms_wording_and_notice(
     assert block.terms[1].statement == NOT_IN_CORPUS and block.terms[1].works == []
     assert block.notice is not None and block.notice.startswith(ABSENCE_NOTICE)
     assert report.findings == [] and report.derived_findings == []
-    assert paper_report_text(project, run) == paper_report_text(project, run)
+    first_text = paper_report_text(project, run)
+    assert paper_report_text(project, run) == first_text  # byte-identical for one log
 
 
 def test_a_term_looked_up_again_shows_its_latest_lookup(
@@ -153,7 +164,7 @@ def test_a_term_looked_up_again_shows_its_latest_lookup(
 ) -> None:
     _convert(project)
     run, _ = _ground(project, tmp_path, ["zebra quantum"])
-    paperreview_ground(project, run, ["zebra quantum"], actor=reviewer())
+    paperreview_ground(project, run, ["zebra quantum"], actor=_grounder())
     assert [t.term for t in paper_report(project, run).grounding.terms] == ["zebra quantum"]
     with project.index.connect() as conn:
         assert conn.execute(text("SELECT COUNT(*) FROM paper_groundings")).scalar_one() == 2

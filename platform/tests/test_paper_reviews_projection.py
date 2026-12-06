@@ -148,7 +148,7 @@ def test_a_segmentation_folds(project: Project, tmp_path: Path) -> None:
     (run,) = rows(project, "paper_runs")
     assert run[5:8] == (1, 100, 50)
     assert run[8] == "[[0, 10], [60, 100]]"
-    ((sid, rid, ordinal, start, end, tier, label, _),) = rows(project, "paper_segments")
+    ((sid, rid, ordinal, start, end, tier, label, _, _),) = rows(project, "paper_segments")
     assert (sid, rid, ordinal, start, end, tier, label) == (
         SEG,
         RUN,

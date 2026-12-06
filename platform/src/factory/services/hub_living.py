@@ -194,6 +194,7 @@ FAMILY_OF_PREFIX: dict[str, str] = {
     "member": OTHER,
     "model": OTHER,
     "notice": OTHER,
+    "paper_review": OTHER,
     "project": OTHER,
     "protocol": OTHER,
     "question": OTHER,

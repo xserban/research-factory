@@ -50,9 +50,11 @@ def manuscript(project: Project, tmp_path: Path, body: str = BODY) -> str:
     )
 
 
-def opened(project: Project, tmp_path: Path, *, confidential: bool = False) -> tuple[str, str]:
+def opened(
+    project: Project, tmp_path: Path, *, confidential: bool = False, body: str = BODY
+) -> tuple[str, str]:
     """A manuscript and a run on it: `(manuscript_id, run_id)`."""
-    msc = manuscript(project, tmp_path)
+    msc = manuscript(project, tmp_path, body)
     run = open_run(
         project,
         msc,
