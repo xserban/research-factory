@@ -10,7 +10,9 @@ from typer.testing import CliRunner
 from factory.cli.main import app
 from factory.clock import FixedClock
 from factory.config import Settings
+from factory.model.paper_reviews import ReviewMode
 from factory.services.context import Project
+from factory.services.paper_reviews import open_run
 from tests.cli_helpers import _env
 from tests.helpers import S2, S3, install_skill, open_session
 from tests.paper_review_helpers import BODY, manuscript
@@ -25,10 +27,18 @@ def _run(root: Path, *args: str) -> tuple[int, str]:
     return result.exit_code, result.stdout
 
 
-def _open(root: Path, msc: str, *extra: str) -> str:
-    code, out = _run(root, "paperreview", "open", msc, *extra)
-    assert code == 0, out
-    return out.split()[-1]
+def _open(project: Project, msc: str, mode: ReviewMode, horizon: str = "2026-12-01") -> str:
+    """Open the run through the service on the project's fixed clock. The CLI would mint its event
+    ids from the wall clock, which sorts after every id the fixed-clock MCP server mints, and the
+    fold applies events in id order: a segmentation or lookup would then precede its run."""
+    return open_run(
+        project,
+        msc,
+        mode=mode,
+        confidential=mode is ReviewMode.REFEREE,
+        horizon=horizon,
+        actor=project.human_actor(),
+    )
 
 
 @pytest.mark.anyio
@@ -41,7 +51,7 @@ async def test_segment_review_synthesise_and_report_flow(
 ) -> None:
     install_skill(settings, "rf-paper-review")
     msc = manuscript(project, tmp_path)
-    run = _open(settings.root, msc, "--mode", "own", "--horizon", "2026-12-01")
+    run = _open(project, msc, ReviewMode.OWN)
     _session(monkeypatch, S2)
     async with open_session(settings, clock) as client:
         seg = await client.call(
@@ -109,7 +119,7 @@ async def test_bad_arguments_are_refused_with_fields(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install_skill(settings, "rf-paper-review")
-    run = _open(settings.root, manuscript(project, tmp_path), "--mode", "own")
+    run = _open(project, manuscript(project, tmp_path), ReviewMode.OWN)
     _session(monkeypatch, S2)
     async with open_session(settings, clock) as client:
         bad = await client.call(
@@ -127,7 +137,9 @@ def test_cli_open_status_and_report(settings: Settings, project: Project, tmp_pa
     msc = manuscript(project, tmp_path)
     code, out = _run(settings.root, "paperreview", "status")
     assert code == 0 and "no runs" in out
-    run = _open(settings.root, msc, "--mode", "referee")
+    code, out = _run(settings.root, "paperreview", "open", msc, "--mode", "referee")
+    assert code == 0, out
+    run = out.split()[-1]
     code, out = _run(settings.root, "paperreview", "status")
     assert code == 0 and run in out and "confidential" in out
     code, out = _run(settings.root, "paperreview", "report", run)
@@ -140,7 +152,7 @@ def test_cli_open_status_and_report(settings: Settings, project: Project, tmp_pa
 def test_cli_report_is_not_written_under_the_project(
     settings: Settings, project: Project, tmp_path: Path
 ) -> None:
-    run = _open(settings.root, manuscript(project, tmp_path), "--mode", "own")
+    run = _open(project, manuscript(project, tmp_path), ReviewMode.OWN)
     inside = project.paths.dir / "report.json"
     code, _ = _run(settings.root, "paperreview", "report", run, "--out", str(inside))
     assert code != 0 and not inside.exists()
@@ -155,7 +167,7 @@ async def test_ground_tool_records_a_lookup_and_the_report_shows_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install_skill(settings, "rf-paper-review")
-    run = _open(settings.root, manuscript(project, tmp_path), "--mode", "own")
+    run = _open(project, manuscript(project, tmp_path), ReviewMode.OWN)
     _session(monkeypatch, S2)
     async with open_session(settings, clock) as client:
         done = await client.call(
