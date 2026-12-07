@@ -46,6 +46,7 @@ def test_kinds_unchanged() -> None:
         "draft_slot",
         "draft_verify",
         "manuscript_verify",
+        "paper_review_segment",
     )
 
 

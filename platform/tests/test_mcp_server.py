@@ -243,6 +243,13 @@ async def test_project_status_tool(settings: Settings, project: Project, clock: 
             "spar_readings_view",
             "sheet_check",
             "spar_coverage_record",
+            "paperreview_segment_record",
+            "paperreview_next",
+            "paperreview_read",
+            "paperreview_record",
+            "paperreview_ground",
+            "paperreview_synthesis_record",
+            "paperreview_report",
         ]
         res = await client.call_tool("project_status", {"project": "demo"})
         body = _body(res)

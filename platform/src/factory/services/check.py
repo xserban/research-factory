@@ -146,6 +146,7 @@ from factory.services.notices import (
     dependent_works,
     observed_notices,
 )
+from factory.services.paper_review_check import paper_review_hits
 from factory.services.passes import pass_users
 from factory.services.prisma import prisma_flow, search_report, unattributed_chase_runs
 from factory.services.project import project_status
@@ -580,6 +581,7 @@ def _run_rules(project: Project) -> list[_Hit]:
         _budgets_spent(project),
         appraisal_hits(project),
         copied_hits(project),
+        paper_review_hits(project),
         decision_hits(project),
         _unreferenced_files(project),
     ]

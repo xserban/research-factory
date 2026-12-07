@@ -47,6 +47,11 @@ from factory.index.mine_imports import mine_import_handlers, mine_import_tables
 from factory.index.mine_reopen import mine_reopen_handlers, mine_reopen_tables
 from factory.index.miners import miner_handlers, miner_tables
 from factory.index.notices import notice_handlers, notice_tables
+from factory.index.paper_reviews import (
+    paper_pass_claim_handler,
+    paper_review_handlers,
+    paper_review_tables,
+)
 from factory.index.probe import probe_handlers, probe_tables
 from factory.index.project import (
     project_created_handler,
@@ -74,7 +79,7 @@ from factory.index.taxonomies import taxonomy_handlers, taxonomy_tables
 from factory.index.watch import run_started_handler, watch_handlers, watch_tables
 
 # Bump on any change to the tables or handlers below; the index is then rebuilt.
-PROJECTION_VERSION = "96"
+PROJECTION_VERSION = "100"
 
 
 def default_projection(blobs: BlobStore | None = None) -> Projection:
@@ -142,6 +147,7 @@ def default_projection(blobs: BlobStore | None = None) -> Projection:
     curation = curation_tables(metadata)
     drafts = draft_tables(metadata, protocol.protocols, project)
     manuscripts = manuscript_tables(metadata)
+    paper_reviews = paper_review_tables(metadata)
     ledger = ledger_tables(metadata)
     budgets = budget_tables(metadata)
     sheets = sheet_tables(metadata)
@@ -203,6 +209,7 @@ def default_projection(blobs: BlobStore | None = None) -> Projection:
         **draft_handlers(drafts, blobs),
         **briefing_handlers(briefings, blobs),
         **manuscript_handlers(manuscripts, blobs),
+        **paper_review_handlers(paper_reviews),
         **ledger_handlers(ledger, members),
         **budget_handlers(budgets, members),
         **sheet_handlers(sheets),
@@ -215,6 +222,10 @@ def default_projection(blobs: BlobStore | None = None) -> Projection:
     # The graph projection reads the tables the other handlers of the same event just folded.
     for event_type, handler in graph_handlers().items():
         handlers[event_type] = chain(handlers[event_type], handler)
+    # A pass task's claim also records its session as a holder of the run's passes.
+    handlers["task.claimed"] = chain(
+        handlers["task.claimed"], paper_pass_claim_handler(paper_reviews)
+    )
     # A run's start is folded by the search projection first, then linked to its watch cycle.
     handlers["search.run_started"] = chain(
         handlers["search.run_started"], run_started_handler(watch)

@@ -58,3 +58,10 @@ State at the restart-and-costs wrap-up (2026-11-12, after the unification on `ma
 ## Other unmerged branches
 
 `git branch --no-merged main` lists 43 branches (2026-11-11), most from the build of 2026-11-05 to 2026-11-07, landed into the slice 8 line through the `land-*` branches. See `docs/handoff-2026-11-05.md` for that build.
+
+## Slice R: paper review engine (branch `paper-review`, 2026-12-06)
+
+| Branch | Content | Built | Reviewed | Tested | Merged |
+|---|---|---|---|---|---|
+| `paper-review` | Paper review engine v1 (IDEA-145, plan 2026-12-06-paper-review): `paper_review.*` events, runs, segments, findings with verified spans, synthesis, derived report; six `paperreview_*` tools, `factory paperreview open\|status\|report`, skill `rf-paper-review`, `check` codes `paper-review-open-passes` and `paper-review-finding-orphan`, hub listing with counts only for confidential runs (R-143). Not built: hub page, measurement (R-145), novelty and baseline queries, ingest hidden-text flags (R-144) | yes (mypy and ruff clean on touched files) | no | no (tests written, not run) | no |
+

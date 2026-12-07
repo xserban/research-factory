@@ -20,6 +20,7 @@ from factory.model.task import (
     HYPOTHESIS_REVIEW_TASK_KIND,
     INTUITION_TASK_KIND,
     MANUSCRIPT_VERIFY_TASK_KIND,
+    PAPER_REVIEW_SEGMENT_TASK_KIND,
 )
 from factory.modules.registry import TaskKindRegistry
 
@@ -65,5 +66,8 @@ def default_task_kinds() -> TaskKindRegistry:
     registry.register(DRAFT_VERIFY_TASK_KIND, "writing", stage="verify", label=None, scope=None)
     registry.register(
         MANUSCRIPT_VERIFY_TASK_KIND, "manuscripts", stage="verify", label=None, scope=None
+    )
+    registry.register(
+        PAPER_REVIEW_SEGMENT_TASK_KIND, "paper_reviews", stage=None, label=None, scope=None
     )
     return registry

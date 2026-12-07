@@ -28,6 +28,7 @@ SKILLS = (
     "rf-lineage",
     "rf-mine",
     "rf-miner-suggest",
+    "rf-paper-review",
     "rf-probe",
     "rf-protocol",
     "rf-references",
