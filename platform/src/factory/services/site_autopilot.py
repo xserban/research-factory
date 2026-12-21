@@ -8,7 +8,7 @@ Invariants:
   write is `POST /api/autopilot/configure`, which `site_server` hands to `autopilot_settings`.
 - Every value from outside is HTML-escaped. No model is called.
 - The hub never touches systemd: the page only says whether the timer file exists.
-- The digest comes from `autopilot.latest_digest`, imported when needed; without it the page says
+- The digest comes from `autopilot.latest_digest`, dumped to its JSON document; without one the page says
   that no digest is recorded.
 - The hub token is in `<meta name='factory-token'>`; the script posts only to
   `/api/autopilot/configure`.
@@ -17,14 +17,13 @@ Invariants:
 from __future__ import annotations
 
 import html
-import importlib
 import json
-import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
 from factory.config import Settings
+from factory.services import autopilot
 from factory.services.autopilot_settings import AutopilotSettings
 from factory.services.site_kit_page import kit_page
 
@@ -41,25 +40,14 @@ def timer_path() -> Path:
 
 
 def state_dir() -> Path | None:
-    """`AUTOPILOT_STATE_DIR`, else `ops/autopilot/state` of the checkout this module is in."""
-    named = os.environ.get("AUTOPILOT_STATE_DIR")
-    if named:
-        return Path(named)
-    for parent in Path(__file__).resolve().parents:
-        if (parent / "ops" / "autopilot").is_dir():
-            return parent / "ops" / "autopilot" / "state"
-    return None
+    """The heartbeat folder: `autopilot.default_state_dir` (one rule for CLI, MCP and hub)."""
+    return autopilot.default_state_dir()
 
 
 def latest_digest(settings: Settings) -> dict[str, Any] | None:
-    """The latest recorded digest, or None (also while the digest service is not built)."""
-    try:
-        module = importlib.import_module("factory.services.autopilot")
-        read = module.latest_digest
-    except (ImportError, AttributeError):
-        return None
-    found = read(settings)
-    return found if isinstance(found, dict) else None
+    """The latest recorded digest as its JSON document, or None when none is recorded."""
+    found = autopilot.latest_digest(settings)
+    return None if found is None else found.model_dump(mode="json")
 
 
 def _heartbeat(state: Path | None) -> dict[str, Any] | None:

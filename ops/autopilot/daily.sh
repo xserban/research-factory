@@ -7,6 +7,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG="${AUTOPILOT_CONFIG:-$HERE/config.toml}"
 STATE="${AUTOPILOT_STATE_DIR:-$HERE/state}"
+export AUTOPILOT_STATE_DIR="$STATE"
 DRY=0
 [[ "${1:-}" == "--dry-run" ]] && DRY=1
 

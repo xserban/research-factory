@@ -317,10 +317,21 @@ def latest_digest(settings: Settings) -> DailyDigest | None:
         return None
 
 
+def default_state_dir() -> Path | None:
+    """`AUTOPILOT_STATE_DIR`, else `ops/autopilot/state` of the checkout this module is in, else
+    None. The CLI, MCP and hub read the heartbeat from the same place."""
+    named = os.environ.get(STATE_ENV)
+    if named:
+        return Path(named)
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "ops" / "autopilot").is_dir():
+            return parent / "ops" / "autopilot" / "state"
+    return None
+
+
 def _heartbeat(state_dir: Path | None) -> dict[str, object] | None:
     if state_dir is None:
-        env = os.environ.get(STATE_ENV)
-        state_dir = Path(env) if env else None
+        state_dir = default_state_dir()
     if state_dir is None:
         return None
     try:

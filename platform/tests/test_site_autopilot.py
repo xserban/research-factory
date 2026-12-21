@@ -185,15 +185,7 @@ def test_state_dir_comes_from_the_environment(
     assert sa.state_dir() == tmp_path
 
 
-def test_latest_digest_adapter_returns_none_without_the_service(tmp_path: Path) -> None:
-    import importlib
-
-    try:
-        built = hasattr(importlib.import_module("factory.services.autopilot"), "latest_digest")
-    except ImportError:
-        built = False
-    if built:
-        pytest.skip("the digest service exists; the adapter delegates to it")
+def test_latest_digest_adapter_returns_none_without_a_record(tmp_path: Path) -> None:
     assert sa.latest_digest(Settings(root=tmp_path, user="u")) is None
 
 

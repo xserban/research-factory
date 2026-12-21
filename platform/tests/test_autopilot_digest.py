@@ -173,6 +173,27 @@ def test_record_writes_one_system_event_with_blob_and_counts(
     assert payload.counts["top"] == len(stored.top) == 4
 
 
+def test_hub_page_shows_the_recorded_digest(
+    world: tuple[Settings, Project, Project], clock: FixedClock
+) -> None:
+    from factory.services import site_autopilot as sa
+
+    settings, _, _ = world
+    _rank(settings, clock)
+    _later(clock)
+    ap.record_digest(settings, clock=clock)
+    recorded = ap.latest_digest(settings)
+    shown = sa.latest_digest(settings)
+    assert recorded is not None and shown == recorded.model_dump(mode="json")
+    assert shown["top"] and shown["top"][0]["title"] == recorded.top[0].title
+
+
+def test_default_state_dir_is_the_checkout_ops_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AUTOPILOT_STATE_DIR", raising=False)
+    found = ap.default_state_dir()
+    assert found is not None and found.parts[-3:] == ("ops", "autopilot", "state")
+
+
 def test_latest_digest_is_none_without_a_record(settings: Settings) -> None:
     assert ap.latest_digest(settings) is None
 
