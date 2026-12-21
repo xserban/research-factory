@@ -1308,7 +1308,7 @@ Status: built (v1, reviewed once by rf-reviewer, fixes applied, untested) · Add
 **Open questions:** whether this extends slice 7b W-C or is its own slice (draft spec proposes its own); confidentiality rules for student work; how referee mode words its output; which gold set (SPOT, retraction notices, the researcher's own past reviews).
 
 ### IDEA-146 — Autopilot: scheduled daily intake and weekly update plans
-Status: new · Added: 2026-12-21 · Slice: 10 (draft spec [slice-10-autopilot.md](specs/slice-10-autopilot.md), plan [2026-12-21-autopilot](plans/2026-12-21-autopilot.md)) · Depends on: slice 4b (watch, digest), 4c and factory feed, slice 8 (suggest and select), slice 9 (runner, conductor), `services/run_costs.py`
+Status: phase 1 built and reviewed on branch `autopilot`, not merged · Added: 2026-12-21 · Slice: 10 (draft spec [slice-10-autopilot.md](specs/slice-10-autopilot.md), plan [2026-12-21-autopilot](plans/2026-12-21-autopilot.md)) · Depends on: slice 4b (watch, digest), 4c and factory feed, slice 8 (suggest and select), slice 9 (runner, conductor), `services/run_costs.py`
 **What:** systemd timers on the laptop run the factory as a service: daily feed, watch and notices (no model), daily screening with fetch (budgeted), a weekly note and a proposed update plan per project, and execution of the plan items the researcher selects.
 **Why:** today every automated step starts only when the researcher opens a session; new papers and weekly literature updates should arrive without that.
 **Rigour notes:** scheduling stays outside `platform/` (decision 63); agents suggest, only a human selects; execution is recorded once; the daily cost cap is computed from run logs.

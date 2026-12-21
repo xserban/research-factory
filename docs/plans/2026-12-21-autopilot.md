@@ -1,6 +1,6 @@
 # Autopilot: scheduled daily intake and weekly update plans (plan, 2026-12-21)
 
-Status: proposed; not started. Spec: [slice-10-autopilot.md](../specs/slice-10-autopilot.md). Rulings R1 to R8 made 2026-12-21 (spec section 9): $5 daily cap, `agentic-science` and `chest-ct-vlm` active at install; added 2026-12-21: daily top-5 digest (R9) and hub on/off and project switches (R10), feed sends only through the weekly plan, desktop notification plus a Gmail draft. Branch: `autopilot`, one worktree, off main.
+Status: phase 1 (T0–T3b) built, reviewed, review fixes in, on branch `autopilot` (not merged); phases 2 and 3 not started. Spec: [slice-10-autopilot.md](../specs/slice-10-autopilot.md). Rulings R1 to R8 made 2026-12-21 (spec section 9): $5 daily cap, `agentic-science` and `chest-ct-vlm` active at install; added 2026-12-21: daily top-5 digest (R9) and hub on/off and project switches (R10), feed sends only through the weekly plan, desktop notification plus a Gmail draft. Branch: `autopilot`, one worktree, off main.
 
 ## 1. Goal
 
