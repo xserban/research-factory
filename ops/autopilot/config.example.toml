@@ -1,0 +1,16 @@
+# Copy to config.toml (git-ignored) and edit.
+
+# The checkout whose CLI is used. Always the main checkout, never a working tree.
+runtime_dir = "/home/obd/Documents/Projects/research-factory"
+
+# The data root (FACTORY_ROOT). Default: <runtime_dir>/data
+# project_root = "/home/obd/Documents/Projects/research-factory/data"
+
+# Notification program; called as: <notify_command> "<title>" "<body>"
+notify_command = "notify-send"
+
+# Budget per project for `notices check --budget N`.
+notices_budget = 50
+
+# Tests only: replaces `uv run --project <runtime_dir>/platform factory`.
+# cli_command = "/path/to/fake-factory"
