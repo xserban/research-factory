@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Autopilot daily run: tier 1 (mechanical intake) and the daily digest. See README.md.
+# Usage: daily.sh [--dry-run]
+# Exit: 0 all steps ok (or off / lock held), 1 some step failed.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG="${AUTOPILOT_CONFIG:-$HERE/config.toml}"
+STATE="${AUTOPILOT_STATE_DIR:-$HERE/state}"
+DRY=0
+[[ "${1:-}" == "--dry-run" ]] && DRY=1
+
+eval "$(python3 -I "$HERE/load_config.py" "$CONFIG")"
+export FACTORY_ROOT="$PROJECT_ROOT"
+
+if [[ -n "$CLI_COMMAND" ]]; then
+    read -r -a CLI <<<"$CLI_COMMAND"
+else
+    CLI=(uv run --project "$RUNTIME_DIR/platform" factory)
+fi
+read -r -a NOTIFY <<<"$NOTIFY_COMMAND"
+
+mkdir -p "$STATE/logs"
+LOG="$STATE/logs/$(date +%F).log"
+STEPS="$(mktemp "$STATE/.steps.XXXXXX")"
+trap 'rm -f "$STEPS"' EXIT
+FAILED=0
+START="$(date -Iseconds)"
+
+log() { # line to log (and stdout in dry-run)
+    local line
+    line="$(date -Iseconds) $*"
+    if ((DRY)); then echo "$line"; else echo "$line" >>"$LOG"; fi
+}
+
+now_ms() { echo $(($(date +%s%N) / 1000000)); }
+
+write_heartbeat() {
+    ((DRY)) && return 0
+    python3 -I - "$STEPS" "$START" "$(date -Iseconds)" "$FAILED" >"$STATE/heartbeat.json.tmp" <<'PY' || return 0
+import json, sys
+steps = []
+with open(sys.argv[1]) as handle:
+    for line in handle:
+        name, status, duration, command = line.rstrip("\n").split("\t", 3)
+        steps.append({"step": name, "command": command, "exit_status": int(status),
+                      "duration_ms": int(duration)})
+json.dump({"start": sys.argv[2], "end": sys.argv[3], "failed": sys.argv[4] != "0",
+           "steps": steps}, sys.stdout, indent=2)
+print()
+PY
+    mv "$STATE/heartbeat.json.tmp" "$STATE/heartbeat.json"
+}
+
+# run_step NAME CMD... : run (or print), record status; never aborts the script.
+# Sets STEP_RC. Exit 2 from an `autopilot` subcommand means "not installed yet" (skipped).
+run_step() {
+    local name="$1"
+    shift
+    if ((DRY)); then
+        echo "[dry-run] $name: $*"
+        STEP_RC=0
+        return 0
+    fi
+    local t0 rc
+    t0="$(now_ms)"
+    log "step $name: $*"
+    "$@" >>"$LOG" 2>&1
+    rc=$?
+    printf '%s\t%s\t%s\t%s\n' "$name" "$rc" "$(($(now_ms) - t0))" "${*//[$'\n\t']/ }" >>"$STEPS"
+    log "step $name: exit $rc"
+    STEP_RC=$rc
+    if ((rc == 2)) && [[ "$name" == autopilot-* ]]; then
+        log "step $name: autopilot command not installed yet; continuing"
+    elif ((rc != 0)); then
+        FAILED=1
+    fi
+    return 0
+}
+
+# capture NAME CMD... : like run_step but stdout is kept in CAPTURED (stderr goes to the log).
+capture() {
+    local name="$1"
+    shift
+    CAPTURED=""
+    if ((DRY)); then
+        echo "[dry-run] $name: $*"
+        STEP_RC=0
+        return 0
+    fi
+    local t0 rc
+    t0="$(now_ms)"
+    CAPTURED="$("$@" 2>>"$LOG")"
+    rc=$?
+    printf '%s\t%s\t%s\t%s\n' "$name" "$rc" "$(($(now_ms) - t0))" "${*//[$'\n\t']/ }" >>"$STEPS"
+    log "step $name: exit $rc"
+    STEP_RC=$rc
+    return 0
+}
+
+# --- lock ---
+if ((DRY)); then
+    echo "[dry-run] flock -n $STATE/run.lock"
+else
+    exec 9>"$STATE/run.lock"
+    if ! flock -n 9; then
+        log "another autopilot run holds the lock; exiting"
+        exit 0
+    fi
+fi
+
+# --- step 0: switch ---
+capture autopilot-enabled "${CLI[@]}" autopilot enabled
+if ((STEP_RC == 4)); then
+    log "autopilot off"
+    write_heartbeat
+    exit 0
+elif ((STEP_RC == 2)); then
+    log "autopilot command not installed yet; continuing"
+elif ((STEP_RC != 0)); then
+    FAILED=1
+fi
+
+# --- tier 1: mechanical intake ---
+run_step feed "${CLI[@]}" feed run --all --due
+run_step watch "${CLI[@]}" watch run --all --due # exit 1 = some project partial
+
+capture autopilot-projects "${CLI[@]}" autopilot projects
+if ((DRY)); then
+    PROJECTS=("<active-project>")
+elif ((STEP_RC == 0)); then
+    mapfile -t PROJECTS <<<"$CAPTURED"
+else
+    PROJECTS=()
+    ((STEP_RC == 2)) || FAILED=1
+fi
+for slug in "${PROJECTS[@]}"; do
+    [[ -n "$slug" ]] || continue
+    run_step "notices-$slug" "${CLI[@]}" --project "$slug" notices check --budget "$NOTICES_BUDGET"
+done
+
+# --- tier 2: judgement on intake (screening) ---
+tier2_screening() {
+    # PLACEHOLDER (later task): budgeted agent-run screening of the day's intake.
+    log "tier 2 (screening): not implemented"
+}
+tier2_screening
+
+# --- daily digest and notification ---
+run_step autopilot-digest "${CLI[@]}" autopilot digest --record
+if ((DRY)) || ((STEP_RC == 0)); then
+    capture autopilot-titles "${CLI[@]}" autopilot digest --titles
+    if ((DRY)); then
+        echo "[dry-run] notify: ${NOTIFY[*]} \"Factory: today's papers\" \"<titles>\""
+    elif ((STEP_RC == 0)) && [[ -n "$CAPTURED" ]]; then
+        run_step notify "${NOTIFY[@]}" "Factory: today's papers" "$CAPTURED"
+    fi
+fi
+
+write_heartbeat
+log "done, failed=$FAILED"
+exit "$FAILED"
