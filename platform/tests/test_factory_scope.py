@@ -81,7 +81,13 @@ def test_other_types_are_refused_and_nothing_written(
     assert not list((tmp_path / "factory" / "events").glob("*/*.jsonl"))
     other = default_catalog()
     assert "project.created" in other and "project.created" not in scope.catalog
-    assert scope.catalog.names() == ["feed.ranked", "feed.ranker_trained", "feed.reacted"]
+    assert scope.catalog.names() == [
+        "autopilot.configured",
+        "autopilot.digest_recorded",
+        "feed.ranked",
+        "feed.ranker_trained",
+        "feed.reacted",
+    ]
 
 
 def test_wrong_envelope_project_is_refused(scope: FactoryScope) -> None:

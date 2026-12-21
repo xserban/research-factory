@@ -7,8 +7,8 @@ A third log beside the projects' and the lab's, on the same `EventWriter`, `Inde
 Invariants:
 - A type outside the allow-list is refused at the boundary with a structured error; nothing is
   written. The writer validates every event against the factory catalog.
-- Reactions are human acts and ranker trainings system acts; any other actor is refused with
-  nothing written (R-F3). The fold ignores such an event anyway.
+- Reactions and autopilot settings are human acts; ranker trainings and digests system acts; any
+  other actor is refused with nothing written (R-F3). The fold ignores such an event anyway.
 - Every write holds the scope's write lock and syncs the index after it.
 """
 
@@ -38,7 +38,12 @@ from factory.services.context import future_dated
 
 _T = TypeVar("_T")
 
-_ACTOR_KIND = {"feed.reacted": "human", "feed.ranker_trained": "system"}
+_ACTOR_KIND = {
+    "feed.reacted": "human",
+    "feed.ranker_trained": "system",
+    "autopilot.configured": "human",
+    "autopilot.digest_recorded": "system",
+}
 """The one actor kind that may write each type; `feed.ranked` may come from any non-human."""
 _NOT_HUMAN = frozenset({"feed.ranked"})
 """Types a human actor may not write (the fold ignores them)."""

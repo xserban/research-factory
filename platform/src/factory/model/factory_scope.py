@@ -8,9 +8,16 @@ folds it.
 Invariants:
 - `_factory` is the envelope `project` of that log. It cannot match the project slug pattern, so
   no project can take it; the services also name it in their refusal.
-- Only the `feed.*` types below may be written to it; any other type is refused at the boundary.
+- Only the `feed.*` and `autopilot.*` types below (decisions 169, 176) may be written to it; any
+  other type is refused at the boundary.
 """
 
 FACTORY_SLUG = "_factory"
 FACTORY_DIR = "factory"
-FACTORY_EVENT_TYPES: tuple[str, ...] = ("feed.reacted", "feed.ranked", "feed.ranker_trained")
+FACTORY_EVENT_TYPES: tuple[str, ...] = (
+    "feed.reacted",
+    "feed.ranked",
+    "feed.ranker_trained",
+    "autopilot.configured",
+    "autopilot.digest_recorded",
+)

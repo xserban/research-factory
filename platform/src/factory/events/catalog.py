@@ -9,6 +9,7 @@ from factory.model.appraisal_events import (
     AppraisalRecorded,
     AppraisalResolved,
 )
+from factory.model.autopilot import AutopilotConfigured, AutopilotDigestRecorded
 from factory.model.base import StrictModel
 from factory.model.budgets import BudgetSet
 from factory.model.cards import (
@@ -432,6 +433,8 @@ def default_catalog() -> EventCatalog:
     catalog.register(EventType("feed.reacted", FeedReacted, 1))
     catalog.register(EventType("feed.sent", FeedSent, 1))
     catalog.register(EventType("feed.ranker_trained", FeedRankerTrained, 1))
+    catalog.register(EventType("autopilot.configured", AutopilotConfigured, 1))
+    catalog.register(EventType("autopilot.digest_recorded", AutopilotDigestRecorded, 1))
     catalog.register(EventType("runner.started", RunnerStarted, 1))
     catalog.register(EventType("runner.finished", RunnerFinished, 1))
     catalog.register(EventType("runner.pipeline_started", PipelineStarted, 1))
