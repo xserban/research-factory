@@ -8,7 +8,8 @@ import sys
 import tomllib
 from pathlib import Path
 
-MAIN_CHECKOUT = "/home/obd/Documents/Projects/research-factory"
+# Default runtime: the checkout this script is in (ops/autopilot/ -> repository root).
+MAIN_CHECKOUT = str(Path(__file__).resolve().parents[2])
 
 
 def load(path: Path) -> dict[str, str]:

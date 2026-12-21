@@ -1,10 +1,10 @@
 # Copy to config.toml (git-ignored) and edit.
 
 # The checkout whose CLI is used. Always the main checkout, never a working tree.
-runtime_dir = "/home/obd/Documents/Projects/research-factory"
+# runtime_dir = "/path/to/research-factory"   # default: the checkout holding this folder
 
 # The data root (FACTORY_ROOT). Default: <runtime_dir>/data
-# project_root = "/home/obd/Documents/Projects/research-factory/data"
+# project_root = "/path/to/research-factory/data"   # default: <runtime_dir>/data
 
 # Notification program; called as: <notify_command> "<title>" "<body>"
 notify_command = "notify-send"
