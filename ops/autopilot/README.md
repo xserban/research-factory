@@ -14,8 +14,9 @@ lives here; every decision is a `factory` command.
 4. Tier 2 screening: placeholder, not built yet.
 5. `autopilot digest --record`, then a desktop notification with the top titles.
 
-A step that fails does not stop the others; the script then exits 1. A missing `autopilot`
-subcommand (exit 2) is logged as "not installed yet" and skipped. One `flock` on
+A step that fails does not stop the others; the script then exits 1. If the switch cannot be
+read (any exit other than 0 or 4), nothing runs and the script exits 1: it fails closed. Another
+missing `autopilot` subcommand (exit 2) is logged as "not installed yet" and skipped. One `flock` on
 `state/run.lock` stops two runs overlapping.
 
 ## Switches

@@ -12,7 +12,7 @@ FAKE = """#!/usr/bin/env bash
 echo "$*" >> "$FAKE_CALLS"
 args="$*"
 case "$args" in
-  "autopilot enabled") if [ "${FAKE_OFF:-0}" = 1 ]; then echo off; exit 4; fi; echo on ;;
+  "autopilot enabled") if [ "${FAKE_OFF:-0}" = 1 ]; then echo off; exit 4; fi; if [ "${FAKE_NO_SWITCH:-0}" = 1 ]; then exit 2; fi; echo on ;;
   "autopilot projects") printf 'alpha\\nbeta\\n' ;;
   "autopilot digest --titles") printf 'Paper A\\nPaper B\\n' ;;
   "feed run --all --due") [ "${FAKE_FEED_FAIL:-0}" = 1 ] && exit 3 ;;
@@ -77,6 +77,12 @@ def test_off_does_nothing_else(world: dict[str, object]) -> None:
     assert calls(world) == ["autopilot enabled"]
     log = next((world["state"] / "logs").glob("*.log")).read_text()  # type: ignore[operator]
     assert "autopilot off" in log
+
+
+def test_unreadable_switch_fails_closed(world: dict[str, object]) -> None:
+    result = run(world, FAKE_NO_SWITCH="1")
+    assert result.returncode == 1
+    assert calls(world) == ["autopilot enabled"]
 
 
 def test_lock_held_exits_zero_untouched(world: dict[str, object]) -> None:

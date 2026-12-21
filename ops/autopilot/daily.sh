@@ -115,10 +115,12 @@ if ((STEP_RC == 4)); then
     log "autopilot off"
     write_heartbeat
     exit 0
-elif ((STEP_RC == 2)); then
-    log "autopilot command not installed yet; continuing"
 elif ((STEP_RC != 0)); then
+    # Fail closed: without a readable switch nothing runs (exit 2 = command not installed).
+    log "autopilot switch unreadable (exit $STEP_RC); nothing done"
     FAILED=1
+    write_heartbeat
+    exit 1
 fi
 
 # --- tier 1: mechanical intake ---
