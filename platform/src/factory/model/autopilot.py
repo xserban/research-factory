@@ -5,6 +5,8 @@ Invariants:
   sorted, unique slugs; the caps are bounded here, and the service also checks that each project
   exists and is eligible.
 - `AutopilotDigestRecorded` names the digest by blob hash and carries only counts.
+- `DailyDigest` is the recorded blob and the hub's payload: counts, titles and links only, never
+  prose written by an agent. `top` holds at most `DIGEST_TOP` papers.
 - The actor kinds (human for the setting, system for the digest) are enforced by the service and
   again by the fold.
 """
@@ -53,3 +55,60 @@ class AutopilotDigestRecorded(StrictModel):
         except ValueError:
             raise ValueError("cutoff must be an ISO time") from None
         return value
+
+
+DIGEST_TOP: Final = 5
+
+
+class DigestPaper(StrictModel):
+    title: str
+    url: str | None
+    score: float | None
+    badges: tuple[str, ...]
+    """Slugs of the projects whose core works the paper resembles, best score first."""
+
+
+class DigestProject(StrictModel):
+    slug: str
+    new_candidates: int
+    screened: int
+    includes: int
+    fulltexts: int
+    waiting: int
+    failed_runs: int
+
+
+class DigestCost(StrictModel):
+    spent_usd: float
+    cap_usd: float
+    unpriced_runs: int
+
+
+class DailyDigest(StrictModel):
+    day: str
+    cutoff: str
+    since: str | None
+    ranker_trained: bool
+    top: tuple[DigestPaper, ...] = Field(max_length=DIGEST_TOP)
+    projects: tuple[DigestProject, ...]
+    cost: DigestCost
+
+
+class ProjectActivity(StrictModel):
+    slug: str
+    last_watch_cycle: str | None
+    last_feed_fetch: str | None
+
+
+class AutopilotStatus(StrictModel):
+    enabled: bool
+    projects: tuple[str, ...]
+    daily_cap_usd: float
+    screen_cap_per_project: int
+    spent_usd: float
+    unpriced_runs: int
+    last_digest_cutoff: str | None
+    heartbeat: dict[str, object] | None
+    """The scheduled script's evidence file as read; absent -> None. Never state."""
+    timers_installed: bool
+    activity: tuple[ProjectActivity, ...]

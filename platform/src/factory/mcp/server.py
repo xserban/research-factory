@@ -115,6 +115,7 @@ from factory.services import answers as answers_service
 from factory.services import appraisal_judgements as appraisal_service
 from factory.services import appraisal_passes as appraisal_passes_service
 from factory.services import audit as audit_service
+from factory.services import autopilot as autopilot_service
 from factory.services import benchmark_ledger as ledger_service
 from factory.services import briefing as briefing_service
 from factory.services import budgets as budget_service
@@ -801,6 +802,35 @@ def build_server(
             _refuse_pass_session(opened)
             built = digest_service.agent_digest(digest_service.digest_build([opened], since=since))
             return _withheld(opened, built.model_dump(mode="json"), include_work_ids=False)
+
+        return _reply(project, get, include_work_ids=False)
+
+    @server.tool()
+    def autopilot_status(project: str) -> dict[str, JsonValue]:
+        """The autopilot's settings and evidence: on or off, active projects, caps, today's spend,
+        the last digest, the heartbeat file of the scheduled script and, per project, the last
+        watch cycle and feed fetch. The figures cover every active project; `project` names one
+        you read, which is where the access check and the pass check apply. Read-only; no paper
+        or work detail. Refused to a session that has joined a pass."""
+
+        def get() -> JsonValue:
+            _refuse_pass_session(open_project(settings, project, session=session, clock=clock))
+            return autopilot_service.status(settings, clock=clock).model_dump(mode="json")
+
+        return _reply(project, get, include_work_ids=False)
+
+    @server.tool()
+    def autopilot_digest(project: str) -> dict[str, JsonValue]:
+        """The daily digest, computed now: the top five new papers of the factory feed (title,
+        link, score, project badges), one line of counts per active project and the day's agent
+        spend against the cap. Titles and counts only. It never records a digest (the scheduled
+        script does, by the CLI). `project` names one you read, where the access check and the
+        pass check apply; the digest covers every active project. Refused to a session that has
+        joined a pass."""
+
+        def get() -> JsonValue:
+            _refuse_pass_session(open_project(settings, project, session=session, clock=clock))
+            return autopilot_service.daily_digest(settings, clock=clock).model_dump(mode="json")
 
         return _reply(project, get, include_work_ids=False)
 

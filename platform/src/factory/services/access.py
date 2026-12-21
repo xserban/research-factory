@@ -112,6 +112,8 @@ TOOL_PERMISSIONS: Mapping[str, Permission] = {
     "notice_list": Permission.PROJECT_READ,
     "conclusion_status": Permission.PROJECT_READ,
     "digest_get": Permission.PROJECT_READ,
+    "autopilot_status": Permission.PROJECT_READ,
+    "autopilot_digest": Permission.PROJECT_READ,
     "seed_list": Permission.PROJECT_READ,
     "screen_agreement": Permission.PROJECT_READ,
     "report_prisma": Permission.PROJECT_READ,

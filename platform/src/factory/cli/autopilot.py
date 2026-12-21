@@ -4,6 +4,10 @@ It parses input, calls `services/autopilot_settings` and formats the answer. Eac
 human act in the factory scope, recorded as the configured user. Refusals print one
 `field: reason` line per issue on stderr and exit 2; nothing is written then.
 
+`digest` and `status` are reads (`digest --record` also records the digest in the factory scope).
+`digest --titles` prints the top titles one per line, from today's recorded digest when there is
+one (the daily script records first) and otherwise from a fresh computation; no titles, no output.
+
 `factory autopilot enabled` is the gate the scheduled scripts begin with: it prints `on` and exits
 0, or prints `off` and exits 4. Nothing else is printed.
 """
@@ -19,6 +23,7 @@ import typer
 
 from factory.errors import FactoryValidationError
 from factory.events.envelope import Actor
+from factory.services import autopilot as ap
 from factory.services import autopilot_settings as aps
 
 if TYPE_CHECKING:
@@ -176,3 +181,67 @@ def install_defaults_cmd(ctx: typer.Context) -> None:
         typer.echo("already configured; nothing written")
         return
     typer.echo(f"defaults installed ({event_id})")
+
+
+@autopilot_app.command("digest")
+def digest_cmd(
+    ctx: typer.Context,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the JSON document.")] = False,
+    record: Annotated[
+        bool, typer.Option("--record", help="Record the digest, then print it.")
+    ] = False,
+    titles: Annotated[
+        bool, typer.Option("--titles", help="Print the top titles, one per line.")
+    ] = False,
+) -> None:
+    """The daily digest: top five new papers, one line per active project, the day's spend."""
+    state = _state(ctx)
+    if titles:
+        found = ap.latest_digest(state.settings)
+        today = state.clock.now().astimezone().date().isoformat()
+        if found is None or found.day != today:
+            found = ap.daily_digest(state.settings, clock=state.clock)
+        for paper in found.top:
+            typer.echo(paper.title)
+        return
+    if record:
+        ap.record_digest(state.settings, clock=state.clock, session=state.session)
+        built = ap.latest_digest(state.settings)
+        if built is None:  # the blob was just written: unreachable unless the disk failed
+            typer.echo("digest: the recorded digest cannot be read", err=True)
+            raise typer.Exit(1)
+    else:
+        built = ap.daily_digest(state.settings, clock=state.clock)
+    if as_json:
+        typer.echo(json.dumps(built.model_dump(mode="json"), indent=2))
+    else:
+        typer.echo(ap.render_markdown(built), nl=False)
+
+
+@autopilot_app.command("status")
+def status_cmd(
+    ctx: typer.Context,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the JSON document.")] = False,
+) -> None:
+    """Settings, today's spend, the last digest, the heartbeat file and the per-project last
+    watch cycle and feed fetch. Reads only."""
+    state = _state(ctx)
+    now = ap.status(state.settings, clock=state.clock)
+    if as_json:
+        typer.echo(json.dumps(now.model_dump(mode="json"), indent=2))
+        return
+    beat = now.heartbeat
+    typer.echo(f"autopilot {'on' if now.enabled else 'off'}")
+    typer.echo(f"projects: {', '.join(now.projects) or 'none'}")
+    typer.echo(
+        f"spent today: ${now.spent_usd:.2f} of ${now.daily_cap_usd:.2f}"
+        + (f" ({now.unpriced_runs} runs report no cost)" if now.unpriced_runs else "")
+    )
+    typer.echo(f"last digest: {now.last_digest_cutoff or 'never'}")
+    typer.echo(f"timers installed: {'yes' if now.timers_installed else 'no'}")
+    typer.echo("heartbeat: " + ("none" if beat is None else json.dumps(beat, sort_keys=True)))
+    for row in now.activity:
+        typer.echo(
+            f"{row.slug}: last watch cycle {row.last_watch_cycle or 'never'}, "
+            f"last feed fetch {row.last_feed_fetch or 'never'}"
+        )
