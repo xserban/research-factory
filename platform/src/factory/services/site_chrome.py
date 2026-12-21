@@ -32,6 +32,7 @@ CONTAINER_WIDTH: Final = "1500px"
 HUB_NAV: Final[tuple[tuple[str, str, str], ...]] = (
     ("projects", "Projects", "/"),
     ("feed", "New papers", "/feed/"),
+    ("autopilot", "Autopilot", "/autopilot/"),
     ("backlog", "Backlog", "/backlog/"),
     ("catalog", "Capabilities", "/catalog/"),
 )
