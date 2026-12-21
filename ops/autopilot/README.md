@@ -21,6 +21,22 @@ read (any exit other than 0 or 4), nothing runs and the script exits 1: it fails
 missing `autopilot` subcommand (exit 2) is logged as "not installed yet" and skipped. One `flock` on
 `state/run.lock` stops two runs overlapping.
 
+`weekly.sh`, Monday 07:30 (`Persistent=true`), same config, same lock file, same fail-closed switch:
+
+1. `factory autopilot enabled`; if off, stop.
+2. `factory autopilot weekly --week <last week> --out state/weekly/YYYY-Www.md`: the computed weekly
+   summary (spec 4.3, interim content), rolled up from the week's recorded daily digests and from
+   nothing else, as a Markdown file whose first line is `Subject: ...`.
+3. A desktop notification, "Factory: weekly summary ready".
+4. The delivery hook: only when the config key `weekly_delivery` is `"gmail-draft"`, it runs
+   `deliver_gmail_draft.sh FILE`; any other value or none does nothing. The script is a stub for now
+   (it logs "gmail delivery not configured yet"); the real one will have a Claude session with the
+   Gmail connector create a **draft**, never send a mail.
+
+Evidence goes to `state/heartbeat-weekly.json` and `state/logs/weekly-YYYY-MM-DD.log`. `--dry-run`
+prints the commands and writes nothing. **Credentials never enter this repository**: the connector's
+access belongs to the Claude session, not to a file here.
+
 ## Switches
 
 The on/off switch and the active projects are events, set in the hub (Autopilot page) or with
@@ -38,7 +54,8 @@ the service unit into `~/.config/systemd/user/` with `ExecStart` set to the abso
 `daily.sh` next to it, `Environment=PATH=` holding the directories of `uv`, `notify-send` and
 `flock` found at install time plus `/usr/bin:/bin` (a user unit has no login PATH), and
 `DBUS_SESSION_BUS_ADDRESS` for `notify-send`. It refuses to install when `uv` is not found.
-`install.sh --dry-run` prints the unit and writes nothing. The timer is copied as it is;
+`install.sh` handles both jobs (`rf-autopilot-daily` and `rf-autopilot-weekly`, service and timer each);
+`install.sh --dry-run` prints all four and writes nothing. The timer is copied as it is;
 `systemd/` holds the timer and an example service. Re-run `install.sh` if the tools move;
 `uninstall.sh` removes both files and can be run twice. Install from the checkout that should run
 daily (after merge).

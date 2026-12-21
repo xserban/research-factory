@@ -1,0 +1,7 @@
+[Unit]
+Description=Research Factory autopilot weekly summary
+
+[Service]
+Type=oneshot
+# Example only: install.sh generates the real unit (absolute ExecStart, PATH, DBUS address).
+ExecStart=%h/path/to/research-factory/ops/autopilot/weekly.sh

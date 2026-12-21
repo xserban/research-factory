@@ -3,7 +3,9 @@
 set -euo pipefail
 DEST="$HOME/.config/systemd/user"
 SYSTEMCTL="${SYSTEMCTL:-systemctl}"
-"$SYSTEMCTL" --user disable --now rf-autopilot-daily.timer || true
-rm -f "$DEST/rf-autopilot-daily.service" "$DEST/rf-autopilot-daily.timer"
+for job in daily weekly; do
+    "$SYSTEMCTL" --user disable --now "rf-autopilot-$job.timer" || true
+    rm -f "$DEST/rf-autopilot-$job.service" "$DEST/rf-autopilot-$job.timer"
+done
 "$SYSTEMCTL" --user daemon-reload || true
 echo "uninstalled"

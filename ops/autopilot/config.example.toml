@@ -12,5 +12,10 @@ notify_command = "notify-send"
 # Budget per project for `notices check --budget N`.
 notices_budget = 50
 
+# What weekly.sh does with the weekly Markdown file after writing it. "none" (or absent): nothing.
+# "gmail-draft": call deliver_gmail_draft.sh FILE, which creates a Gmail DRAFT, never a sent mail.
+# Credentials never go in this file or in the repository.
+weekly_delivery = "none"
+
 # Tests only: replaces `uv run --project <runtime_dir>/platform factory`.
 # cli_command = "/path/to/fake-factory"
