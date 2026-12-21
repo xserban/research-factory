@@ -27,4 +27,4 @@ jobs:
         with:
           fetch-depth: 0  # full history: needed for blame and new-code detection
       - if: env.SONAR_TOKEN != ''
-        uses: SonarSource/sonarqube-scan-action@v8
+        uses: SonarSource/sonarqube-scan-action@v9
