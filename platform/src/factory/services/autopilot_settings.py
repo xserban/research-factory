@@ -12,7 +12,10 @@ Invariants:
   excluded as a whole). Eligibility is read from the project's own index and never opens a
   manuscript.
 - `configure` merges the given fields over the current setting and writes one event; it writes
-  nothing when a field is invalid. Reading never writes.
+  nothing when a field is invalid. The read, merge, validation and the event all happen under the
+  factory scope's write lock, so concurrent writers serialise. Reading never writes.
+- A stored project that is no longer eligible (or no longer exists) is not active: readers use
+  `active_projects`, never the stored list as is.
 """
 
 from __future__ import annotations
@@ -30,7 +33,11 @@ from factory.events.envelope import Actor
 from factory.model.autopilot import MAX_DAILY_CAP_USD, MAX_SCREEN_CAP, AutopilotConfigured
 from factory.model.identity import SLUG_RE
 from factory.services.context import list_projects, open_project
-from factory.services.factory_scope import factory_scope_exists, open_factory_scope
+from factory.services.factory_scope import (
+    FactoryScope,
+    factory_scope_exists,
+    open_factory_scope,
+)
 from factory.services.paper_reviews import list_runs
 
 _READ_SESSION = "0" * 26  # a read opens the scopes but never mints an event
@@ -63,7 +70,12 @@ def current(settings: Settings, *, clock: Clock) -> AutopilotSettings:
     """The latest setting, or the defaults when none was ever recorded. Reads only."""
     if not factory_scope_exists(settings):
         return AutopilotSettings()
-    scope = open_factory_scope(settings, session=_READ_SESSION, clock=clock)
+    return _read(open_factory_scope(settings, session=_READ_SESSION, clock=clock))
+
+
+def _read(scope: FactoryScope) -> AutopilotSettings:
+    """The latest setting through an open scope (so a writer holding its lock reads without
+    opening a second handle on that lock)."""
     table = scope.tables["autopilot"]
     row = scope.read(lambda conn: conn.execute(select(table)).mappings().first())
     if row is None:
@@ -90,6 +102,15 @@ def eligible_projects(settings: Settings, *, clock: Clock) -> list[str]:
     return out
 
 
+def active_projects(
+    now: AutopilotSettings, settings: Settings, *, clock: Clock
+) -> tuple[str, ...]:
+    """The stored projects that still exist and are eligible, sorted. A project that gained a
+    confidential paper-review run, or whose folder is gone, is not active, whatever is stored."""
+    eligible = set(eligible_projects(settings, clock=clock))
+    return tuple(sorted(slug for slug in now.projects if slug in eligible))
+
+
 def configure(
     settings: Settings,
     actor: Actor,
@@ -103,35 +124,39 @@ def configure(
     """Merge the given fields over the current setting and record it; return the event id."""
     if actor.kind != "human":
         raise _refuse("actor", "autopilot.configured is written by a human actor")
-    now = current(settings, clock=clock)
-    merged_projects = now.projects if projects is None else tuple(sorted(set(projects)))
-    issues: list[ValidationIssue] = []
-    eligible = set(eligible_projects(settings, clock=clock))
-    for slug in merged_projects:
-        if not _SLUG.match(slug):
-            issues.append(ValidationIssue("projects", f"{slug!r} is not a project slug"))
-        elif slug not in eligible and projects is not None:
-            issues.append(ValidationIssue("projects", f"{slug!r} is not an eligible project"))
-    cap = now.daily_cap_usd if daily_cap_usd is None else daily_cap_usd
-    if not 0 < cap <= MAX_DAILY_CAP_USD:
-        issues.append(
-            ValidationIssue("daily_cap_usd", f"must be above 0 and at most {MAX_DAILY_CAP_USD:g}")
-        )
-    screen = now.screen_cap_per_project
-    if screen_cap_per_project is not None:
-        screen = screen_cap_per_project
-    if not 1 <= screen <= MAX_SCREEN_CAP:
-        issues.append(ValidationIssue("screen_cap_per_project", f"must be 1..{MAX_SCREEN_CAP}"))
-    if issues:
-        raise FactoryValidationError(issues)
-    payload = AutopilotConfigured(
-        enabled=now.enabled if enabled is None else enabled,
-        projects=merged_projects,
-        daily_cap_usd=cap,
-        screen_cap_per_project=screen,
-    )
     scope = open_factory_scope(settings, session=actor.session, clock=clock)
-    with scope.writing():  # the event id is minted under the lock, above the log's newest
+    with scope.writing():  # read, merge, validate and mint under one lock: writers serialise
+        now = _read(scope)
+        merged_projects = now.projects if projects is None else tuple(sorted(set(projects)))
+        issues: list[ValidationIssue] = []
+        eligible = set(eligible_projects(settings, clock=clock))
+        for slug in merged_projects:
+            if not _SLUG.match(slug):
+                issues.append(ValidationIssue("projects", f"{slug!r} is not a project slug"))
+            elif slug not in eligible and projects is not None:
+                issues.append(ValidationIssue("projects", f"{slug!r} is not an eligible project"))
+        cap = now.daily_cap_usd if daily_cap_usd is None else daily_cap_usd
+        if not 0 < cap <= MAX_DAILY_CAP_USD:
+            issues.append(
+                ValidationIssue(
+                    "daily_cap_usd", f"must be above 0 and at most {MAX_DAILY_CAP_USD:g}"
+                )
+            )
+        screen = now.screen_cap_per_project
+        if screen_cap_per_project is not None:
+            screen = screen_cap_per_project
+        if not 1 <= screen <= MAX_SCREEN_CAP:
+            issues.append(
+                ValidationIssue("screen_cap_per_project", f"must be 1..{MAX_SCREEN_CAP}")
+            )
+        if issues:
+            raise FactoryValidationError(issues)
+        payload = AutopilotConfigured(
+            enabled=now.enabled if enabled is None else enabled,
+            projects=merged_projects,
+            daily_cap_usd=cap,
+            screen_cap_per_project=screen,
+        )
         event = scope.events.make("autopilot.configured", payload, actor)
         scope.record([event])
     return event.id

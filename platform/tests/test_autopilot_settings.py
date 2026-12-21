@@ -235,3 +235,35 @@ def test_cli_refusals(settings: Settings) -> None:
     assert _run(settings, "cap").exit_code == 2
     assert _run(settings, "projects", "--set", "a", "--add").exit_code == 2
     assert _run(settings, "show").exit_code == 0
+
+
+def test_concurrent_configure_does_not_lose_an_update(
+    settings: Settings, clock: FixedClock
+) -> None:
+    """A second writer arriving while the first validates must not be overwritten by a merge
+    computed from a stale read: both changes survive."""
+    import threading
+    from unittest.mock import patch
+
+    aps.configure(settings, _human(), clock=clock, projects=["other"])
+    real = aps.eligible_projects
+    other_done = threading.Event()
+    started: list[threading.Thread] = []
+
+    def other_writer() -> None:
+        aps.configure(settings, _human(), clock=clock, enabled=True)
+        other_done.set()
+
+    def hooked(s: Settings, *, clock: FixedClock) -> list[str]:
+        if not started:  # only the first (outer) call races
+            thread = threading.Thread(target=other_writer)
+            started.append(thread)
+            thread.start()
+            other_done.wait(timeout=1.0)  # finishes here only if the lock does not exclude it
+        return real(s, clock=clock)
+
+    with patch.object(aps, "eligible_projects", hooked):
+        aps.configure(settings, _human(), clock=clock, daily_cap_usd=7.5)
+    started[0].join(timeout=10)
+    now = aps.current(settings, clock=clock)
+    assert now.enabled is True and now.daily_cap_usd == 7.5 and now.projects == ("other",)

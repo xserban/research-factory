@@ -380,3 +380,15 @@ def test_click_cap_saves_and_a_refusal_restores_the_field(
     assert result["steps"]["restored"] == "2.5"
     assert aps.current(settings, clock=clock).daily_cap_usd == 2.5
     _ = SESSION
+
+
+def test_script_posts_only_the_changed_field() -> None:
+    """Each control sends its own field alone, so a stale page cannot overwrite the others."""
+    script = sa._JS
+    assert "send({enabled:master.getAttribute('aria-checked')!=='true'}" in script
+    assert "send({projects:on}" in script
+    assert "send({daily_cap_usd:parseFloat(cap.value)}" in script
+    assert "send({screen_cap_per_project:parseInt(screen.value,10)}" in script
+    bodies = re.findall(r"send\(\{([^}]*)\}", script)
+    assert [len(b.split(":", 1)[0].split(",")) for b in bodies] == [1, 1, 1, 1]
+    assert "post(body)" in script and script.count("JSON.stringify(body)") == 1
