@@ -1312,4 +1312,4 @@ Status: new · Added: 2026-12-21 · Slice: 10 (draft spec [slice-10-autopilot.md
 **What:** systemd timers on the laptop run the factory as a service: daily feed, watch and notices (no model), daily screening with fetch (budgeted), a weekly note and a proposed update plan per project, and execution of the plan items the researcher selects.
 **Why:** today every automated step starts only when the researcher opens a session; new papers and weekly literature updates should arrive without that.
 **Rigour notes:** scheduling stays outside `platform/` (decision 63); agents suggest, only a human selects; execution is recorded once; the daily cost cap is computed from run logs.
-**Open questions:** notification channel, enrolment, feed items into screening, decision level (spec rulings R5 to R8); whether the $200 credit is monthly.
+**Open questions:** how a headless session reaches the Gmail connector for the weekly draft (rulings R1 to R10 made 2026-12-21, spec section 9).
