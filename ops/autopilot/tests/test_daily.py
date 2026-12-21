@@ -158,3 +158,62 @@ def test_notification_args_safe(world: dict[str, object]) -> None:
     beat = json.loads((world["state"] / "heartbeat.json").read_text())  # type: ignore[operator]
     step = next(s for s in beat["steps"] if s["step"] == "notify")
     assert step["command"] == "fake-notify 1 titles"
+
+
+INSTALL = DAILY.parent / "install.sh"
+UNINSTALL = DAILY.parent / "uninstall.sh"
+
+
+def _install_env(tmp_path: Path) -> dict[str, str]:
+    sysctl = tmp_path / "fake-systemctl"
+    sysctl.write_text('#!/usr/bin/env bash\necho "systemctl $*" >> "$FAKE_CALLS"\n')
+    sysctl.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    return {
+        **os.environ,
+        "HOME": str(home),
+        "SYSTEMCTL": str(sysctl),
+        "FAKE_CALLS": str(tmp_path / "sc.txt"),
+    }
+
+
+def test_install_dry_run_prints_unit_only(tmp_path: Path) -> None:
+    env = _install_env(tmp_path)
+    result = subprocess.run(
+        ["bash", str(INSTALL), "--dry-run"], env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"ExecStart={DAILY}" in result.stdout
+    path_line = next(x for x in result.stdout.splitlines() if x.startswith("Environment=PATH="))
+    assert "/usr/bin" in path_line
+    assert "Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus" in result.stdout
+    assert not (tmp_path / "home" / ".config").exists()
+    assert not (tmp_path / "sc.txt").exists()
+
+
+def test_install_refuses_without_uv(tmp_path: Path) -> None:
+    env = {**_install_env(tmp_path), "PATH": "/nonexistent"}
+    result = subprocess.run(
+        ["/usr/bin/bash", str(INSTALL), "--dry-run"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "uv" in result.stderr
+
+
+def test_install_and_uninstall_roundtrip(tmp_path: Path) -> None:
+    env = _install_env(tmp_path)
+    unit_dir = tmp_path / "home" / ".config" / "systemd" / "user"
+    subprocess.run(["bash", str(INSTALL)], env=env, capture_output=True, check=True)
+    service = unit_dir / "rf-autopilot-daily.service"
+    timer = unit_dir / "rf-autopilot-daily.timer"
+    assert service.is_file() and not service.is_symlink()
+    assert timer.is_file() and not timer.is_symlink()
+    assert f"ExecStart={DAILY}" in service.read_text()
+    for _ in range(2):  # idempotent
+        subprocess.run(["bash", str(UNINSTALL)], env=env, capture_output=True, check=True)
+    assert not service.exists() and not timer.exists()

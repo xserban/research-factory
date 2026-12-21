@@ -8,11 +8,13 @@ lives here; every decision is a `factory` command.
 `daily.sh`, 06:30 every day (`Persistent=true`: a run missed while the laptop slept runs at wake-up):
 
 0. `factory autopilot enabled`; if off, log "autopilot off" and stop.
-1. `feed run --all --due`.
-2. `watch run --all --due` (exit 1 = some project partial; recorded, the run goes on).
-3. `notices check --budget N` for each project of `factory autopilot projects`.
-4. Tier 2 screening: placeholder, not built yet.
-5. `autopilot digest --record`, then a desktop notification with the top titles.
+1. `factory autopilot projects` (the active projects). Inactive projects get no tier 1. A failed read
+   (exit other than 0 or 2) marks the run failed and skips tier 1; no active projects logs
+   "no active projects" and goes to the digest.
+2. Per active project: `feed run --project SLUG --due`, `watch run --project SLUG --due` (exit 1 =
+   partial; recorded, the run goes on) and `--project SLUG notices check --budget N`.
+3. Tier 2 screening: placeholder, not built yet.
+4. `autopilot digest --record`, then a desktop notification with the top titles.
 
 A step that fails does not stop the others; the script then exits 1. If the switch cannot be
 read (any exit other than 0 or 4), nothing runs and the script exits 1: it fails closed. Another
@@ -31,8 +33,19 @@ The on/off switch and the active projects are events, set in the hub (Autopilot 
     ops/autopilot/install.sh                                         # only after the go
     ops/autopilot/uninstall.sh
 
-`runtime_dir` is the main checkout whose CLI runs (never a working tree); the units point at
-`~/Documents/Projects/research-factory/ops/autopilot/daily.sh`, so install after merge.
+`runtime_dir` is the main checkout whose CLI runs (never a working tree). `install.sh` generates
+the service unit into `~/.config/systemd/user/` with `ExecStart` set to the absolute path of the
+`daily.sh` next to it, `Environment=PATH=` holding the directories of `uv`, `notify-send` and
+`flock` found at install time plus `/usr/bin:/bin` (a user unit has no login PATH), and
+`DBUS_SESSION_BUS_ADDRESS` for `notify-send`. It refuses to install when `uv` is not found.
+`install.sh --dry-run` prints the unit and writes nothing. The timer is copied as it is;
+`systemd/` holds the timer and an example service. Re-run `install.sh` if the tools move;
+`uninstall.sh` removes both files and can be run twice. Install from the checkout that should run
+daily (after merge).
+
+Before the first `factory autopilot install-defaults`, move the runtime checkout to code that
+includes this branch: the factory index version changes from 1 to 2 and older code cannot read
+autopilot events.
 
 ## Evidence
 

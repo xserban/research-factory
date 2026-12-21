@@ -49,9 +49,9 @@ Three tiers of work, run by two scheduled jobs. Each tier works without the next
 
 `ops/autopilot/daily.sh`, run by a systemd user timer (section 6):
 
-1. `factory feed run --all --due`
-2. `factory watch run --all --due`
-3. `factory --project SLUG notices check --budget N` per active project (`cli/main.py:4769`; its `--all` means every corpus work, not every project, so the script loops)
+1. `factory autopilot projects` first, then for each active project SLUG (inactive projects get no tier 1, section 4.7; no `--all` is used):
+2. `factory feed run --project SLUG --due` and `factory watch run --project SLUG --due`
+3. `factory --project SLUG notices check --budget N` (`cli/main.py:4769`; its `--all` means every corpus work, not every project, so the script loops)
 4. `factory autopilot digest --record` (section 4.6), then the desktop notification;
 5. write a heartbeat (`ops/autopilot/state/heartbeat.json`: start, end, exit status per command).
 
