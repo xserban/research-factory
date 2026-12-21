@@ -21,10 +21,15 @@ else
 fi
 read -r -a NOTIFY <<<"$NOTIFY_COMMAND"
 
-mkdir -p "$STATE/logs"
-LOG="$STATE/logs/$(date +%F).log"
-STEPS="$(mktemp "$STATE/.steps.XXXXXX")"
-trap 'rm -f "$STEPS"' EXIT
+if ((DRY)); then
+    LOG=/dev/stderr
+    STEPS=/dev/null
+else
+    mkdir -p "$STATE/logs"
+    LOG="$STATE/logs/$(date +%F).log"
+    STEPS="$(mktemp "$STATE/.steps.XXXXXX")"
+    trap 'rm -f "$STEPS"' EXIT
+fi
 FAILED=0
 START="$(date -Iseconds)"
 
@@ -68,7 +73,7 @@ run_step() {
     log "step $name: $*"
     "$@" >>"$LOG" 2>&1
     rc=$?
-    printf '%s\t%s\t%s\t%s\n' "$name" "$rc" "$(($(now_ms) - t0))" "${*//[$'\n\t']/ }" >>"$STEPS"
+    printf '%s\t%s\t%s\t%s\n' "$name" "$rc" "$(($(now_ms) - t0))" "${STEP_CMD:-${*//[$'\n\t']/ }}" >>"$STEPS"
     log "step $name: exit $rc"
     STEP_RC=$rc
     if ((rc == 2)) && [[ "$name" == autopilot-* ]]; then
@@ -124,23 +129,31 @@ elif ((STEP_RC != 0)); then
     exit 1
 fi
 
-# --- tier 1: mechanical intake ---
-run_step feed "${CLI[@]}" feed run --all --due
-run_step watch "${CLI[@]}" watch run --all --due # exit 1 = some project partial
-
+# --- tier 1: mechanical intake, only for active projects (spec 4.7) ---
 capture autopilot-projects "${CLI[@]}" autopilot projects
+TIER1=1
 if ((DRY)); then
     PROJECTS=("<active-project>")
 elif ((STEP_RC == 0)); then
     mapfile -t PROJECTS <<<"$CAPTURED"
 else
     PROJECTS=()
-    ((STEP_RC == 2)) || FAILED=1
+    TIER1=0
+    ((STEP_RC == 2)) || FAILED=1 # exit 2 = command not installed yet
 fi
-for slug in "${PROJECTS[@]}"; do
-    [[ -n "$slug" ]] || continue
-    run_step "notices-$slug" "${CLI[@]}" --project "$slug" notices check --budget "$NOTICES_BUDGET"
-done
+ACTIVE=0
+if ((TIER1)); then
+    for slug in "${PROJECTS[@]}"; do
+        [[ -n "$slug" ]] || continue
+        ACTIVE=1
+        run_step "feed-$slug" "${CLI[@]}" feed run --project "$slug" --due
+        run_step "watch-$slug" "${CLI[@]}" watch run --project "$slug" --due # exit 1 = partial
+        run_step "notices-$slug" "${CLI[@]}" --project "$slug" notices check --budget "$NOTICES_BUDGET"
+    done
+    ((ACTIVE)) || log "no active projects"
+else
+    log "projects unreadable (exit $STEP_RC); tier 1 skipped"
+fi
 
 # --- tier 2: judgement on intake (screening) ---
 tier2_screening() {
@@ -154,9 +167,13 @@ run_step autopilot-digest "${CLI[@]}" autopilot digest --record
 if ((DRY)) || ((STEP_RC == 0)); then
     capture autopilot-titles "${CLI[@]}" autopilot digest --titles
     if ((DRY)); then
-        echo "[dry-run] notify: ${NOTIFY[*]} \"Factory: today's papers\" \"<titles>\""
+        echo "[dry-run] notify: ${NOTIFY[*]} -- \"Factory: today's papers\" \"<titles>\""
     elif ((STEP_RC == 0)) && [[ -n "$CAPTURED" ]]; then
-        run_step notify "${NOTIFY[@]}" "Factory: today's papers" "$CAPTURED"
+        # Pango markup: escape & < > ; `--` stops option parsing for titles starting with "-".
+        BODY="$(sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' <<<"$CAPTURED")"
+        STEP_CMD="${NOTIFY[0]##*/} $(wc -l <<<"$CAPTURED") titles"
+        run_step notify "${NOTIFY[@]}" -- "Factory: today's papers" "$BODY"
+        STEP_CMD=""
     fi
 fi
 

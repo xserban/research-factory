@@ -13,9 +13,9 @@ echo "$*" >> "$FAKE_CALLS"
 args="$*"
 case "$args" in
   "autopilot enabled") if [ "${FAKE_OFF:-0}" = 1 ]; then echo off; exit 4; fi; if [ "${FAKE_NO_SWITCH:-0}" = 1 ]; then exit 2; fi; echo on ;;
-  "autopilot projects") printf 'alpha\\nbeta\\n' ;;
-  "autopilot digest --titles") printf 'Paper A\\nPaper B\\n' ;;
-  "feed run --all --due") [ "${FAKE_FEED_FAIL:-0}" = 1 ] && exit 3 ;;
+  "autopilot projects") if [ "${FAKE_PROJECTS_FAIL:-0}" = 1 ]; then exit 3; fi; if [ "${FAKE_NO_PROJECTS:-0}" = 1 ]; then exit 0; fi; printf 'alpha\\nbeta\\n' ;;
+  "autopilot digest --titles") if [ -n "${FAKE_TITLES:-}" ]; then printf '%s\\n' "$FAKE_TITLES"; else printf 'Paper A\\nPaper B\\n'; fi ;;
+  "feed run --project alpha --due") [ "${FAKE_FEED_FAIL:-0}" = 1 ] && exit 3 ;;
 esac
 exit 0
 """
@@ -60,12 +60,14 @@ def test_happy_path(world: dict[str, object]) -> None:
     result = run(world)
     assert result.returncode == 0, result.stderr
     got = calls(world)
-    assert "feed run --all --due" in got
-    assert "watch run --all --due" in got
+    for slug in ("alpha", "beta"):
+        assert f"feed run --project {slug} --due" in got
+        assert f"watch run --project {slug} --due" in got
+    assert not any("--all" in c for c in got)
     assert "--project alpha notices check --budget 7" in got
     assert "--project beta notices check --budget 7" in got
     assert "autopilot digest --record" in got
-    assert any(c.startswith("notify Factory: today's papers Paper A") for c in got)
+    assert any(c.startswith("notify -- Factory: today's papers Paper A") for c in got)
     beat = json.loads((world["state"] / "heartbeat.json").read_text())  # type: ignore[operator]
     assert beat["failed"] is False
     assert {"step", "command", "exit_status", "duration_ms"} <= set(beat["steps"][0])
@@ -105,16 +107,54 @@ def test_failing_step_does_not_stop_others(world: dict[str, object]) -> None:
     result = run(world, FAKE_FEED_FAIL="1")
     assert result.returncode == 1
     got = calls(world)
-    assert "watch run --all --due" in got
+    assert "watch run --project alpha --due" in got
     assert "autopilot digest --record" in got
     beat = json.loads((world["state"] / "heartbeat.json").read_text())  # type: ignore[operator]
     assert beat["failed"] is True
-    assert any(s["step"] == "feed" and s["exit_status"] == 3 for s in beat["steps"])
+    assert any(s["step"] == "feed-alpha" and s["exit_status"] == 3 for s in beat["steps"])
 
 
 def test_dry_run_calls_nothing(world: dict[str, object]) -> None:
     result = run(world, "--dry-run")
     assert result.returncode == 0
     assert calls(world) == []
-    assert "[dry-run] feed:" in result.stdout
+    assert "[dry-run] feed-<active-project>:" in result.stdout
     assert not (world["state"] / "heartbeat.json").exists()  # type: ignore[operator]
+
+
+def test_inactive_project_never_called(world: dict[str, object]) -> None:
+    run(world)
+    assert not any("gamma" in c for c in calls(world))
+
+
+def test_no_active_projects_goes_to_digest(world: dict[str, object]) -> None:
+    result = run(world, FAKE_NO_PROJECTS="1")
+    assert result.returncode == 0
+    got = calls(world)
+    assert not any(c.startswith(("feed", "watch")) for c in got)
+    assert "autopilot digest --record" in got
+    log = next((world["state"] / "logs").glob("*.log")).read_text()  # type: ignore[operator]
+    assert "no active projects" in log
+
+
+def test_projects_read_failure_skips_tier1(world: dict[str, object]) -> None:
+    result = run(world, FAKE_PROJECTS_FAIL="1")
+    assert result.returncode == 1
+    got = calls(world)
+    assert not any(c.startswith(("feed", "watch")) for c in got)
+
+
+def test_dry_run_writes_nothing(world: dict[str, object]) -> None:
+    state: Path = world["state"]  # type: ignore[assignment]
+    result = run(world, "--dry-run")
+    assert result.returncode == 0
+    assert not state.exists()
+
+
+def test_notification_args_safe(world: dict[str, object]) -> None:
+    run(world, FAKE_TITLES="-x <b>&")
+    got = calls(world)
+    assert "notify -- Factory: today's papers -x &lt;b&gt;&amp;" in got
+    beat = json.loads((world["state"] / "heartbeat.json").read_text())  # type: ignore[operator]
+    step = next(s for s in beat["steps"] if s["step"] == "notify")
+    assert step["command"] == "fake-notify 1 titles"
