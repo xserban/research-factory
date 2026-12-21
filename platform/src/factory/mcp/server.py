@@ -809,13 +809,16 @@ def build_server(
     def autopilot_status(project: str) -> dict[str, JsonValue]:
         """The autopilot's settings and evidence: on or off, active projects, caps, today's spend,
         the last digest, the heartbeat file of the scheduled script and, per project, the last
-        watch cycle and feed fetch. The figures cover every active project; `project` names one
-        you read, which is where the access check and the pass check apply. Read-only; no paper
+        watch cycle and feed fetch. The settings and spend are factory-wide; the per-project rows
+        and the project list cover only `project`, the one you read, where the access check and
+        the pass check apply. Read-only; no paper
         or work detail. Refused to a session that has joined a pass."""
 
         def get() -> JsonValue:
             _refuse_pass_session(open_project(settings, project, session=session, clock=clock))
-            return autopilot_service.status(settings, clock=clock).model_dump(mode="json")
+            return autopilot_service.status(settings, clock=clock, only=project).model_dump(
+                mode="json"
+            )
 
         return _reply(project, get, include_work_ids=False)
 
@@ -825,12 +828,15 @@ def build_server(
         link, score, project badges), one line of counts per active project and the day's agent
         spend against the cap. Titles and counts only. It never records a digest (the scheduled
         script does, by the CLI). `project` names one you read, where the access check and the
-        pass check apply; the digest covers every active project. Refused to a session that has
+        pass check apply; the top papers and the spend are factory-wide, the per-project line is
+        that project's alone. Refused to a session that has
         joined a pass."""
 
         def get() -> JsonValue:
             _refuse_pass_session(open_project(settings, project, session=session, clock=clock))
-            return autopilot_service.daily_digest(settings, clock=clock).model_dump(mode="json")
+            return autopilot_service.daily_digest(settings, clock=clock, only=project).model_dump(
+                mode="json"
+            )
 
         return _reply(project, get, include_work_ids=False)
 

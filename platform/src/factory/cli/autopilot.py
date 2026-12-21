@@ -128,11 +128,14 @@ def projects_cmd(
         if given:
             typer.echo("projects: give --set, --add or --remove with slugs", err=True)
             raise typer.Exit(2)
-        for slug in now.projects:
+        for slug in aps.active_projects(now, state.settings, clock=state.clock):
             typer.echo(slug)
         return
     if set_ + add + remove != 1:
         typer.echo("projects: --set, --add and --remove exclude each other", err=True)
+        raise typer.Exit(2)
+    if (add or remove) and not given:
+        typer.echo("projects: give at least one slug with --add or --remove", err=True)
         raise typer.Exit(2)
     if set_:
         target = given
@@ -191,13 +194,18 @@ def digest_cmd(
         bool, typer.Option("--record", help="Record the digest, then print it.")
     ] = False,
     titles: Annotated[
-        bool, typer.Option("--titles", help="Print the top titles, one per line.")
+        bool,
+        typer.Option(
+            "--titles",
+            help="Print the top titles, one per line. A second --record the same day shows only "
+            "the papers new since the first.",
+        ),
     ] = False,
 ) -> None:
     """The daily digest: top five new papers, one line per active project, the day's spend."""
     state = _state(ctx)
     if titles:
-        found = ap.latest_digest(state.settings)
+        found = ap.latest_digest(state.settings, clock=state.clock)
         today = state.clock.now().astimezone().date().isoformat()
         if found is None or found.day != today:
             found = ap.daily_digest(state.settings, clock=state.clock)
@@ -206,7 +214,7 @@ def digest_cmd(
         return
     if record:
         ap.record_digest(state.settings, clock=state.clock, session=state.session)
-        built = ap.latest_digest(state.settings)
+        built = ap.latest_digest(state.settings, clock=state.clock)
         if built is None:  # the blob was just written: unreachable unless the disk failed
             typer.echo("digest: the recorded digest cannot be read", err=True)
             raise typer.Exit(1)

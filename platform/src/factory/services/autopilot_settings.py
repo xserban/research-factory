@@ -102,9 +102,7 @@ def eligible_projects(settings: Settings, *, clock: Clock) -> list[str]:
     return out
 
 
-def active_projects(
-    now: AutopilotSettings, settings: Settings, *, clock: Clock
-) -> tuple[str, ...]:
+def active_projects(now: AutopilotSettings, settings: Settings, *, clock: Clock) -> tuple[str, ...]:
     """The stored projects that still exist and are eligible, sorted. A project that gained a
     confidential paper-review run, or whose folder is gone, is not active, whatever is stored."""
     eligible = set(eligible_projects(settings, clock=clock))
@@ -146,9 +144,7 @@ def configure(
         if screen_cap_per_project is not None:
             screen = screen_cap_per_project
         if not 1 <= screen <= MAX_SCREEN_CAP:
-            issues.append(
-                ValidationIssue("screen_cap_per_project", f"must be 1..{MAX_SCREEN_CAP}")
-            )
+            issues.append(ValidationIssue("screen_cap_per_project", f"must be 1..{MAX_SCREEN_CAP}"))
         if issues:
             raise FactoryValidationError(issues)
         payload = AutopilotConfigured(

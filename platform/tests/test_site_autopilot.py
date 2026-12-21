@@ -392,3 +392,22 @@ def test_script_posts_only_the_changed_field() -> None:
     bodies = re.findall(r"send\(\{([^}]*)\}", script)
     assert [len(b.split(":", 1)[0].split(",")) for b in bodies] == [1, 1, 1, 1]
     assert "post(body)" in script and script.count("JSON.stringify(body)") == 1
+
+
+def test_collect_shows_a_dropped_project_nowhere_as_active(tmp_path: Path) -> None:
+    settings = Settings(root=tmp_path, user="u")
+    cur = aps.AutopilotSettings(enabled=True, projects=("alpha", "gone"))
+    out = sa.collect(
+        cur,
+        ["alpha", "beta"],
+        {},
+        settings=settings,
+        state_dir=None,
+        timer_path=tmp_path / "t",
+        digest=lambda _s: None,
+    )
+    assert [p["slug"] for p in out["projects"] if p["active"]] == ["alpha"]
+    assert out["ineligible_stored"] == 1
+    html = sa.render(out, "T")
+    assert "1 stored project is not eligible" in html
+    assert "ineligible" not in sa.render({**out, "ineligible_stored": 0}, "T")

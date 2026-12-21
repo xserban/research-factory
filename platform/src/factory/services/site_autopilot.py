@@ -71,7 +71,8 @@ def collect(
     digest: Callable[[Settings], dict[str, Any] | None] = latest_digest,
 ) -> dict[str, Any]:
     """The page's data, JSON-shaped: the setting, one row per eligible project, the timer and
-    heartbeat state and the digest."""
+    heartbeat state and the digest. A stored project outside `eligible` is never shown as active;
+    `ineligible_stored` counts them."""
     return {
         "enabled": current.enabled,
         "configured": current.configured,
@@ -83,6 +84,7 @@ def collect(
             {"slug": s, "title": titles.get(s, s), "active": s in current.projects}
             for s in eligible
         ],
+        "ineligible_stored": sum(1 for s in current.projects if s not in eligible),
         "timers": {"installed": timer_path.is_file(), "path": str(timer_path)},
         "heartbeat": _heartbeat(state_dir),
         "digest": digest(settings),
@@ -189,6 +191,13 @@ def _state_card(p: Mapping[str, Any]) -> str:
     return "".join(out) + "</section>"
 
 
+def _ineligible_note(n: int) -> str:
+    if n <= 0:
+        return ""
+    noun = "stored project is" if n == 1 else "stored projects are"
+    return f"<p class=meta>{n} {noun} not eligible and is ignored.</p>"
+
+
 def _controls_card(p: Mapping[str, Any]) -> str:
     on = bool(p["enabled"])
     who = (
@@ -226,7 +235,8 @@ def _controls_card(p: Mapping[str, Any]) -> str:
         f"<label>Daily cap (USD)<input id=ap-cap type=number step=0.5 min=0 value='{_e(p['daily_cap_usd'])}' data-saved='{_e(p['daily_cap_usd'])}'></label>"
         f"<label>Screening cap per project<input id=ap-screen type=number step=1 min=1 value='{_e(p['screen_cap_per_project'])}' data-saved='{_e(p['screen_cap_per_project'])}'></label>"
         "</div>"
-        f"<p id=ap-line class=meta role=status>{who}</p></section>"
+        + _ineligible_note(int(p.get("ineligible_stored", 0)))
+        + f"<p id=ap-line class=meta role=status>{who}</p></section>"
     )
 
 

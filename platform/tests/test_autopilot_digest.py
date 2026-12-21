@@ -90,7 +90,7 @@ def test_untrained_digest_is_newest_first_capped_at_five(
     VECTORS.update({"Paper 5": _vec(0.8, 0.5), "Paper 6": _vec(0, 0.3, 1)})
     _fetch(a, 3, [_rec(5, submitted="2026-11-20"), _rec(6, submitted="2026-11-20")])
     _rank(settings, clock)
-    _enable(settings, clock, "alpha")
+    _enable(settings, clock, "alpha", "beta")
     _later(clock)
     d = ap.daily_digest(settings, clock=clock)
     assert d.ranker_trained is False and d.since is None
@@ -120,6 +120,7 @@ def test_reacted_and_saved_papers_are_skipped(
 ) -> None:
     settings, _, _ = world
     _rank(settings, clock)
+    _enable(settings, clock, "alpha", "beta")
     acts.react(settings, entry_id="2611.00002", reaction="dislike", session=SESSION, clock=clock)
     acts.react(settings, entry_id="2611.00003", reaction="save", session=SESSION, clock=clock)
     _later(clock)
@@ -131,6 +132,7 @@ def test_since_chain_shows_only_papers_fetched_after_the_last_record(
 ) -> None:
     settings, a, _ = world
     _rank(settings, clock)
+    _enable(settings, clock, "alpha", "beta")
     _later(clock)
     first_id = ap.record_digest(settings, clock=clock)
     first = ap.latest_digest(settings)
@@ -157,7 +159,7 @@ def test_record_writes_one_system_event_with_blob_and_counts(
 ) -> None:
     settings, _, _ = world
     _rank(settings, clock)
-    _enable(settings, clock, "alpha")
+    _enable(settings, clock, "alpha", "beta")
     _later(clock)
     ap.record_digest(settings, clock=clock)
     scope = open_factory_scope(settings, session=SESSION, clock=clock)
@@ -180,6 +182,7 @@ def test_hub_page_shows_the_recorded_digest(
 
     settings, _, _ = world
     _rank(settings, clock)
+    _enable(settings, clock, "alpha", "beta")
     _later(clock)
     ap.record_digest(settings, clock=clock)
     recorded = ap.latest_digest(settings)
@@ -324,6 +327,7 @@ def test_cli_digest_markdown_json_record_and_titles(
 ) -> None:
     settings, _, _ = world
     _rank(settings, clock)
+    aps.configure(settings, _human(), clock=clock, projects=("alpha", "beta"))
     plain = _cli(settings, "digest")
     assert plain.exit_code == 0 and "Paper" in plain.output  # type: ignore[attr-defined]
     as_json = _cli(settings, "digest", "--json")
@@ -367,6 +371,7 @@ async def test_mcp_tools_read_and_are_refused_to_a_pass_session(
 
     settings, _, _ = world
     _rank(settings, clock)
+    aps.configure(settings, _human(), clock=clock, projects=("alpha", "beta"))
     assert TOOL_PERMISSIONS["autopilot_status"].value == "project:read"
     assert TOOL_PERMISSIONS["autopilot_digest"].value == "project:read"
     async with open_session(settings, clock) as session:
@@ -379,3 +384,113 @@ async def test_mcp_tools_read_and_are_refused_to_a_pass_session(
         refused = await session.call("autopilot_digest", project="alpha")
         assert refused["ok"] is False
         assert (await session.call("autopilot_status", project="alpha"))["ok"] is False
+
+
+# --- eligibility is read at read time ---
+
+
+def _make_ineligible(monkeypatch: pytest.MonkeyPatch, slug: str) -> None:
+    from factory.model.paper_reviews import RunRow
+
+    real = aps.list_runs
+
+    def fake(project):  # type: ignore[no-untyped-def]
+        if project.paths.slug != slug:
+            return real(project)
+        return [RunRow.model_construct(confidential=True)]
+
+    monkeypatch.setattr(aps, "list_runs", fake)
+
+
+def test_a_stored_project_that_became_ineligible_is_nowhere_active(
+    world: tuple[Settings, Project, Project], clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, _, _ = world
+    _enable(settings, clock, "alpha", "beta")
+    _later(clock)
+    _make_ineligible(monkeypatch, "beta")
+    assert aps.active_projects(aps.current(settings, clock=clock), settings, clock=clock) == (
+        "alpha",
+    )
+    assert [p.slug for p in ap.daily_digest(settings, clock=clock).projects] == ["alpha"]
+    now = ap.status(settings, clock=clock)
+    assert now.projects == ("alpha",) and [a.slug for a in now.activity] == ["alpha"]
+    shown = _cli(settings, "projects")
+    assert shown.output.split() == ["alpha"]  # type: ignore[attr-defined]
+
+
+def test_spend_counts_runs_of_eligible_projects_even_when_inactive(
+    settings: Settings, project: Project, clock: FixedClock
+) -> None:
+    _enable(settings, clock)  # no project active
+    blob = project.blobs.put(_log_bytes(_synthetic_log()))
+    _start(project, RUN_A, "screen", {"screen": 10})
+    _finish(project, RUN_A, {"screen": 6}, blob)
+    _later(clock)
+    assert ap.daily_digest(settings, clock=clock).cost.spent_usd == pytest.approx(0.5)
+
+
+def test_a_stored_project_whose_folder_is_gone_does_not_crash_the_digest(
+    world: tuple[Settings, Project, Project], clock: FixedClock
+) -> None:
+    import shutil
+
+    settings, _, _ = world
+    _enable(settings, clock, "alpha", "beta")
+    shutil.rmtree(settings.root / "projects" / "beta")
+    _later(clock)
+    assert [p.slug for p in ap.daily_digest(settings, clock=clock).projects] == ["alpha"]
+    assert ap.status(settings, clock=clock).projects == ("alpha",)
+    ap.record_digest(settings, clock=clock)
+
+
+def test_cli_projects_add_and_remove_with_no_slugs_are_refused(
+    world: tuple[Settings, Project, Project], clock: FixedClock
+) -> None:
+    settings, _, _ = world
+    _enable(settings, clock, "alpha")
+    before = aps.current(settings, clock=clock).event_id
+    for flag in ("--add", "--remove"):
+        result = _cli(settings, "projects", flag)
+        assert result.exit_code == 2  # type: ignore[attr-defined]
+    assert aps.current(settings, clock=clock).event_id == before
+    cleared = _cli(settings, "projects", "--set")
+    assert cleared.exit_code == 0  # type: ignore[attr-defined]
+    assert aps.current(settings, clock=clock).projects == ()
+
+
+def test_first_fetched_reads_only_active_projects(
+    world: tuple[Settings, Project, Project], clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, a, b = world
+    _enable(settings, clock, "alpha")
+    read: list[Path] = []
+    real = ap.feed_events
+
+    def spy(events_dir: Path, catalog: object) -> object:
+        read.append(events_dir)
+        return real(events_dir, catalog)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ap, "feed_events", spy)
+    ap.daily_digest(settings, clock=clock)
+    assert read == [a.paths.events_dir] and b.paths.events_dir not in read
+
+
+def test_latest_digest_takes_a_clock(settings: Settings, clock: FixedClock) -> None:
+    assert ap.latest_digest(settings, clock=clock) is None
+
+
+@pytest.mark.anyio
+async def test_mcp_returns_rows_only_for_the_named_project(
+    world: tuple[Settings, Project, Project], clock: FixedClock
+) -> None:
+    settings, _, _ = world
+    _rank(settings, clock)
+    _enable(settings, clock, "alpha", "beta")
+    _later(clock)
+    async with open_session(settings, clock) as session:
+        digest = await session.call("autopilot_digest", project="alpha")
+        status = await session.call("autopilot_status", project="alpha")
+        assert [p["slug"] for p in digest["data"]["projects"]] == ["alpha"]
+        assert [a["slug"] for a in status["data"]["activity"]] == ["alpha"]
+        assert status["data"]["enabled"] is True

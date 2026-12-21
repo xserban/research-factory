@@ -25,7 +25,7 @@ from typing import Final
 
 from sqlalchemy import select, text
 
-from factory.clock import Clock, format_ts
+from factory.clock import Clock, SystemClock, format_ts
 from factory.config import Settings
 from factory.events.envelope import Actor
 from factory.model.autopilot import (
@@ -40,7 +40,7 @@ from factory.model.autopilot import (
 )
 from factory.services import autopilot_settings
 from factory.services import factory_feed as ff
-from factory.services.context import Project, list_projects, open_project
+from factory.services.context import Project, open_project
 from factory.services.factory_feed_actions import ranker_status
 from factory.services.factory_scope import factory_scope_exists, open_factory_scope
 from factory.services.feed_events import feed_events
@@ -142,14 +142,13 @@ def _project_row(slug: str, project: Project, since: str | None, cutoff: str) ->
     )
 
 
-def _spend(
-    settings: Settings, slugs: tuple[str, ...], day: date, clock: Clock
-) -> tuple[float, int]:
-    """`(spent, unpriced)`: cost of the runs started on local `day`, and how many of them report
-    none."""
+def _spend(settings: Settings, day: date, clock: Clock) -> tuple[float, int]:
+    """`(spent, unpriced)`: cost of the runs started on local `day` in every eligible project, and
+    how many of them report none. Every eligible project counts, active or not: a run of a
+    project switched off today still spent money against today's cap."""
     spent = 0.0
     unpriced = 0
-    for slug in slugs:
+    for slug in autopilot_settings.eligible_projects(settings, clock=clock):
         for run in all_run_costs(_open(settings, slug, clock)):
             started = datetime.fromisoformat(run.started_at)
             if _local_day(started) != day:
@@ -161,10 +160,11 @@ def _spend(
     return round(spent, 6), unpriced
 
 
-def _first_fetched(settings: Settings, clock: Clock) -> dict[str, datetime]:
-    """When each pool entry was first fetched, over every project's `feed.fetched` events."""
+def _first_fetched(settings: Settings, clock: Clock, slugs: tuple[str, ...]) -> dict[str, datetime]:
+    """When each pool entry was first fetched, over the `feed.fetched` events of the active
+    projects."""
     at: dict[str, datetime] = {}
-    for slug in list_projects(settings):
+    for slug in slugs:
         project = _open(settings, slug, clock)
         for event in feed_events(project.paths.events_dir, project.catalog):
             if event.type == "feed.fetched" and event.actor.kind != "human":
@@ -180,7 +180,12 @@ def _first_fetched(settings: Settings, clock: Clock) -> dict[str, datetime]:
 
 
 def _top(
-    settings: Settings, clock: Clock, since: datetime | None, cutoff: datetime, trained: bool
+    settings: Settings,
+    clock: Clock,
+    since: datetime | None,
+    cutoff: datetime,
+    trained: bool,
+    slugs: tuple[str, ...],
 ) -> tuple[DigestPaper, ...]:
     page = ff.today(
         settings,
@@ -189,7 +194,7 @@ def _top(
         hide_labelled=True,
         clock=clock,
     )
-    first = _first_fetched(settings, clock)
+    first = _first_fetched(settings, clock, slugs)
     out: list[DigestPaper] = []
     for card in page.cards:
         when = first.get(card.entry_id)
@@ -209,15 +214,23 @@ def _top(
 
 
 def daily_digest(
-    settings: Settings, *, clock: Clock, day: date | None = None, since: str | None = LAST
+    settings: Settings,
+    *,
+    clock: Clock,
+    day: date | None = None,
+    since: str | None = LAST,
+    only: str | None = None,
 ) -> DailyDigest:
     """The digest as of now. `since`: `last` (the previous recorded cutoff), an ISO time, or None
-    (the start). `day` (local) selects the runs of the cost line; default today."""
+    (the start). `day` (local) selects the runs of the cost line; default today. Rows cover the
+    active projects (stored and still eligible); `only` keeps the row of that project alone (the
+    top papers and the cost stay factory-wide)."""
     now = clock.now()
     cutoff = format_ts(now)
     day = day or _local_day(now)
     since_ts = _last_recorded_cutoff(settings, clock) if since == LAST else since
     setting = autopilot_settings.current(settings, clock=clock)
+    active = autopilot_settings.active_projects(setting, settings, clock=clock)
     trained = ranker_status(settings, clock=clock).version is not None
     top = _top(
         settings,
@@ -225,12 +238,14 @@ def daily_digest(
         None if since_ts is None else datetime.fromisoformat(since_ts),
         now,
         trained,
+        active,
     )
     rows = tuple(
         _project_row(slug, _open(settings, slug, clock), since_ts, cutoff)
-        for slug in sorted(setting.projects)
+        for slug in active
+        if only is None or slug == only
     )
-    spent, unpriced = _spend(settings, tuple(sorted(setting.projects)), day, clock)
+    spent, unpriced = _spend(settings, day, clock)
     return DailyDigest(
         day=day.isoformat(),
         cutoff=cutoff,
@@ -296,13 +311,12 @@ def record_digest(settings: Settings, *, clock: Clock, session: str = _READ_SESS
     return event.id
 
 
-def latest_digest(settings: Settings) -> DailyDigest | None:
-    """The newest recorded digest, or None when none was recorded or its blob is unreadable."""
-    from factory.clock import SystemClock
-
+def latest_digest(settings: Settings, *, clock: Clock | None = None) -> DailyDigest | None:
+    """The newest recorded digest, or None when none was recorded or its blob is unreadable.
+    `clock` defaults to the system clock."""
     if not factory_scope_exists(settings):
         return None
-    scope = open_factory_scope(settings, session=_READ_SESSION, clock=SystemClock())
+    scope = open_factory_scope(settings, session=_READ_SESSION, clock=clock or SystemClock())
     table = scope.tables["digests"]
     row = scope.read(
         lambda conn: conn.execute(
@@ -357,13 +371,19 @@ def status(
     clock: Clock,
     state_dir: Path | None = None,
     timer_path: Path | None = None,
+    only: str | None = None,
 ) -> AutopilotStatus:
     """What the autopilot is set to and has done: settings, today's spend, the last digest, the
-    heartbeat file (None when absent or unreadable) and per project the last watch cycle and feed
-    fetch."""
+    heartbeat file (None when absent or unreadable) and per active project (stored and still
+    eligible) the last watch cycle and feed fetch. `only` keeps that project alone in `projects`
+    and `activity`."""
     setting = autopilot_settings.current(settings, clock=clock)
-    slugs = tuple(sorted(setting.projects))
-    spent, unpriced = _spend(settings, slugs, _local_day(clock.now()), clock)
+    slugs = tuple(
+        s
+        for s in autopilot_settings.active_projects(setting, settings, clock=clock)
+        if only is None or s == only
+    )
+    spent, unpriced = _spend(settings, _local_day(clock.now()), clock)
     activity = []
     for slug in slugs:
         cycle, fetch = _activity(_open(settings, slug, clock))
