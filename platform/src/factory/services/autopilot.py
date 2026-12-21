@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import date, datetime
+import re
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Final
 
@@ -27,9 +28,11 @@ from sqlalchemy import select, text
 
 from factory.clock import Clock, SystemClock, format_ts
 from factory.config import Settings
+from factory.errors import FactoryValidationError, ValidationIssue
 from factory.events.envelope import Actor
 from factory.model.autopilot import (
     DIGEST_TOP,
+    WEEKLY_TOP,
     AutopilotDigestRecorded,
     AutopilotStatus,
     DailyDigest,
@@ -37,6 +40,7 @@ from factory.model.autopilot import (
     DigestPaper,
     DigestProject,
     ProjectActivity,
+    WeeklySummary,
 )
 from factory.services import autopilot_settings
 from factory.services import factory_feed as ff
@@ -288,7 +292,15 @@ def render_markdown(d: DailyDigest) -> str:
 def record_digest(settings: Settings, *, clock: Clock, session: str = _READ_SESSION) -> str:
     """Build the digest (since the previous record) and record it; return the event id. Each call
     records one; the next call's `since` is this cutoff."""
-    digest = daily_digest(settings, clock=clock)
+    return record_built_digest(
+        settings, daily_digest(settings, clock=clock), clock=clock, session=session
+    )
+
+
+def record_built_digest(
+    settings: Settings, digest: DailyDigest, *, clock: Clock, session: str = _READ_SESSION
+) -> str:
+    """Record an already built digest (blob and event); return the event id."""
     scope = open_factory_scope(settings, session=session, clock=clock)
     blob = scope.blobs.put_json(digest.model_dump(mode="json"))
     rows = digest.projects
@@ -400,3 +412,134 @@ def status(
         timers_installed=(timer_path or DAILY_TIMER).exists(),
         activity=tuple(activity),
     )
+
+
+_WEEK_RE: Final = re.compile(r"^(\d{4})-W(\d{2})$")
+
+
+def _week_start(week: str | None, today: date) -> date:
+    """Monday of the ISO `week`; default the week that ended before this week's Monday."""
+    if week is None:
+        return today - timedelta(days=today.weekday() + 7)
+    found = _WEEK_RE.match(week)
+    if found is not None:
+        try:
+            return date.fromisocalendar(int(found.group(1)), int(found.group(2)), 1)
+        except ValueError:
+            pass
+    raise FactoryValidationError([ValidationIssue("week", "must be an ISO week, YYYY-Www")])
+
+
+def _digests(settings: Settings, clock: Clock) -> list[DailyDigest]:
+    """Every recorded digest, oldest first; unreadable blobs are skipped."""
+    if not factory_scope_exists(settings):
+        return []
+    scope = open_factory_scope(settings, session=_READ_SESSION, clock=clock)
+    table = scope.tables["digests"]
+    rows = scope.read(
+        lambda conn: conn.execute(select(table.c.blob).order_by(table.c.event_id.asc())).all()
+    )
+    found: list[DailyDigest] = []
+    for (blob,) in rows:
+        try:
+            found.append(DailyDigest.model_validate(scope.blobs.get_json(str(blob))))
+        except (OSError, ValueError):
+            continue
+    return found
+
+
+def weekly_summary(settings: Settings, *, clock: Clock, week: str | None = None) -> WeeklySummary:
+    """The ISO `week` (local time; default the last one ended) rolled up from the recorded daily
+    digests whose cutoff falls in it. No other source is read. Papers are deduplicated by url or
+    title, best score first (no score last, then first seen), at most `WEEKLY_TOP`. Project rows
+    cover the projects active now: counts are summed, `waiting` is the last digest's. Spend is
+    the sum over days of the last digest's spend of the day."""
+    today = _local_day(clock.now())
+    monday = _week_start(week, today)
+    iso = monday.isocalendar()
+    label = f"{iso.year}-W{iso.week:02d}"
+    days = [monday + timedelta(days=n) for n in range(7)]
+    mine = [d for d in _digests(settings, clock) if monday <= _local_day(_cutoff(d)) <= days[-1]]
+    by_day: dict[date, list[DailyDigest]] = {}
+    for d in mine:
+        by_day.setdefault(_local_day(_cutoff(d)), []).append(d)
+
+    papers: list[DigestPaper] = []
+    urls: set[str] = set()
+    titles: set[str] = set()
+    for d in mine:
+        for paper in d.top:
+            if (paper.url is not None and paper.url in urls) or paper.title in titles:
+                continue
+            if paper.url is not None:
+                urls.add(paper.url)
+            titles.add(paper.title)
+            papers.append(paper)
+    papers.sort(key=lambda p: (p.score is None, -(p.score or 0.0)))
+
+    setting = autopilot_settings.current(settings, clock=clock)
+    active = autopilot_settings.active_projects(setting, settings, clock=clock)
+    rows: list[DigestProject] = []
+    for slug in active:
+        seen = [p for d in mine for p in d.projects if p.slug == slug]
+        if not seen:
+            continue
+        rows.append(
+            DigestProject(
+                slug=slug,
+                new_candidates=sum(p.new_candidates for p in seen),
+                screened=sum(p.screened for p in seen),
+                includes=sum(p.includes for p in seen),
+                fulltexts=sum(p.fulltexts for p in seen),
+                waiting=seen[-1].waiting,
+                failed_runs=sum(p.failed_runs for p in seen),
+            )
+        )
+    spent = sum(group[-1].cost.spent_usd for group in by_day.values())
+    return WeeklySummary(
+        week=label,
+        start=days[0].isoformat(),
+        end=days[-1].isoformat(),
+        days_covered=len(by_day),
+        days_missing=tuple(d.isoformat() for d in days if d not in by_day and d <= today),
+        top=tuple(papers[:WEEKLY_TOP]),
+        projects=tuple(rows),
+        spent_usd=round(spent, 6),
+        cap_usd_per_day=mine[-1].cost.cap_usd if mine else None,
+    )
+
+
+def _cutoff(d: DailyDigest) -> datetime:
+    return datetime.fromisoformat(d.cutoff)
+
+
+def render_weekly_markdown(s: WeeklySummary) -> str:
+    """The weekly summary as an email body: a `Subject:` line, a blank line, plain Markdown."""
+    lines = [
+        f"Subject: Research Factory — week {s.week}",
+        "",
+        f"Here is the week {s.week} ({s.start} to {s.end}), computed from "
+        f"{s.days_covered} daily digests. No agent wrote it.",
+        "",
+        "## Papers of the week",
+    ]
+    if not s.top:
+        lines.append("No papers were recorded this week.")
+    for n, paper in enumerate(s.top, start=1):
+        name = paper.title if paper.url is None else f"[{paper.title}]({paper.url})"
+        badge = f" [{', '.join(paper.badges)}]" if paper.badges else ""
+        score = "" if paper.score is None else f" (score {paper.score:.2f})"
+        lines.append(f"{n}. {name}{badge}{score}")
+    lines += ["", "## Projects"]
+    lines += [
+        f"- {p.slug}: {p.new_candidates} new candidates, {p.screened} screened, "
+        f"{p.includes} included, {p.fulltexts} full texts, {p.waiting} waiting for you, "
+        f"{p.failed_runs} failed runs"
+        for p in s.projects
+    ] or ["- no active project with a digest this week"]
+    cap = "" if s.cap_usd_per_day is None else f" (cap ${s.cap_usd_per_day:.2f} a day)"
+    lines += ["", f"Agent spend: ${s.spent_usd:.2f} over the week{cap}"]
+    if s.days_missing:
+        lines.append(f"No digest on: {', '.join(s.days_missing)}")
+    lines += ["", "Open the hub Autopilot page for the details: /autopilot/"]
+    return "\n".join(lines) + "\n"

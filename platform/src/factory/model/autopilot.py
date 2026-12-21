@@ -94,6 +94,27 @@ class DailyDigest(StrictModel):
     cost: DigestCost
 
 
+WEEKLY_TOP: Final = 10
+
+
+class WeeklySummary(StrictModel):
+    """The week rolled up from the recorded daily digests, and from nothing else."""
+
+    week: str
+    """ISO week, `YYYY-Www`, in local time."""
+    start: str
+    end: str
+    days_covered: int
+    days_missing: tuple[str, ...]
+    """Local days of the week up to today with no recorded digest."""
+    top: tuple[DigestPaper, ...] = Field(max_length=WEEKLY_TOP)
+    projects: tuple[DigestProject, ...]
+    """Active projects only; counts are sums over the week, `waiting` is the last digest's."""
+    spent_usd: float
+    """Sum over the days of the last digest's spend of that day."""
+    cap_usd_per_day: float | None
+
+
 class ProjectActivity(StrictModel):
     slug: str
     last_watch_cycle: str | None

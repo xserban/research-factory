@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import typer
@@ -224,6 +225,31 @@ def digest_cmd(
         typer.echo(json.dumps(built.model_dump(mode="json"), indent=2))
     else:
         typer.echo(ap.render_markdown(built), nl=False)
+
+
+@autopilot_app.command("weekly")
+def weekly_cmd(
+    ctx: typer.Context,
+    week: Annotated[
+        str | None, typer.Option("--week", help="ISO week YYYY-Www; default the last one ended.")
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the JSON document.")] = False,
+    out: Annotated[
+        Path | None, typer.Option("--out", help="Also write the Markdown to this file.")
+    ] = None,
+) -> None:
+    """The computed weekly summary, rolled up from the week's recorded daily digests."""
+    state = _state(ctx)
+    with _refusals():
+        built = ap.weekly_summary(state.settings, clock=state.clock, week=week)
+    markdown = ap.render_weekly_markdown(built)
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(markdown, encoding="utf-8")
+    if as_json:
+        typer.echo(json.dumps(built.model_dump(mode="json"), indent=2))
+    elif out is None:
+        typer.echo(markdown, nl=False)
 
 
 @autopilot_app.command("status")
