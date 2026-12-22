@@ -39,3 +39,9 @@ Folds are total and atomic. A start folds only for an item of a live (not supers
 ## 6. Compatibility
 
 Older logs hold no `action`, `targets` or item events; they fold unchanged. A rebuild of a log with the new events under older code is not supported (the older catalog does not know them).
+
+## 7. Executing selected items (task T11)
+
+`services/autopilot_execute.py`: `execute_next(project, unit_cap)` reconciles, refuses (nothing written) while a run or pipeline holds the project, then carries out the first pending item (decision order, then item id), once. `run` kinds start the runner stage and record the start with the run id; a refused start is recorded as a start without a run and a finish `skipped` with the reason. `references-new` runs `extract_references` as the system actor (as the pipeline's automatic steps already do), capped at the unit cap, and records `complete`, `failed` or `skipped`. `watch-full-replay` is human-only (`watch_run` refuses a non-human full replay), so it is closed as `skipped` with a pointer to the hub (`/autopilot/`); `linked` is refused by the service for a non-link kind. `link` kinds are closed `linked` and return the hub link. `factory --project SLUG autopilot execute [--wait] [--json]` (active projects only; permission `cli:autopilot execute` = work:run) exits 0 when something happened, 5 when nothing is pending, 2 on refusal. `daily.sh` calls it after screening when `tier3_execute = true`.
+
+**No change to the runner's watcher.** Spec 5.3 has the watcher record the finish of a run's item. Instead `reconcile` closes each started item whose run has ended (`complete`, or `failed` for a failed or lost run), at the start of every `execute_next`. The finish is therefore recorded at the next call, not at the run's end; a started item with no run id is left alone.

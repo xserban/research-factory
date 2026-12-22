@@ -18,6 +18,7 @@ case "$args" in
   "autopilot digest --titles") if [ -n "${FAKE_TITLES:-}" ]; then printf '%s\\n' "$FAKE_TITLES"; else printf 'Paper A\\nPaper B\\n'; fi ;;
   "feed run --project alpha --due") [ "${FAKE_FEED_FAIL:-0}" = 1 ] && exit 3 ;;
   "autopilot screen-plan") if [ -n "${FAKE_PLAN_RC:-}" ]; then exit "$FAKE_PLAN_RC"; fi; printf '%s' "${FAKE_PLAN:-}" ;;
+  *"autopilot execute --wait") n=$(grep -c -- "--project $2 autopilot execute" "$FAKE_CALLS"); limit_var="FAKE_EXEC_LEFT_$2"; limit="${!limit_var:-99}"; if [ "$n" -gt "$limit" ]; then exit 5; fi; if [ -n "${FAKE_EXEC_RC:-}" ]; then exit "$FAKE_EXEC_RC"; fi; echo "started item" ;;
   "autopilot budget") n=$(grep -c '^autopilot budget$' "$FAKE_CALLS"); if [ "$n" -gt "${FAKE_BUDGET_RUNS:-99}" ]; then echo spent; exit 3; fi; if [ -n "${FAKE_BUDGET_RC:-}" ]; then exit "$FAKE_BUDGET_RC"; fi; echo remaining ;;
 esac
 exit 0
@@ -287,3 +288,82 @@ def test_tier2_dry_run_prints_the_steps(world: dict[str, object]) -> None:
     assert result.returncode == 0
     assert "[dry-run] screen-<active-project>:" in result.stdout
     assert calls(world) == []
+
+
+# --- selected plan items (T11) ---
+
+TIER3_ON = "tier3_execute = true\n"
+
+
+def _tier3(world: dict[str, object], *, tier2: bool = False) -> None:
+    cfg = Path(world["env"]["AUTOPILOT_CONFIG"])  # type: ignore[index]
+    cfg.write_text(cfg.read_text() + TIER3_ON + (TIER2_ON if tier2 else ""))
+
+
+def _executes(world: dict[str, object]) -> list[str]:
+    return [c for c in calls(world) if "autopilot execute" in c]
+
+
+def test_tier3_off_by_default(world: dict[str, object]) -> None:
+    result = run(world)
+    assert result.returncode == 0, result.stderr
+    assert _executes(world) == []
+
+
+def test_tier3_runs_up_to_three_items_per_project_after_screening(
+    world: dict[str, object],
+) -> None:
+    _tier3(world, tier2=True)
+    result = run(world, FAKE_PLAN="alpha 5\n")
+    assert result.returncode == 0, result.stderr
+    one = "--project alpha autopilot execute --wait"
+    two = "--project beta autopilot execute --wait"
+    assert _executes(world) == [one] * 3 + [two] * 3
+    got = calls(world)
+    assert got.index("--project alpha queue process --stage screen --cap 5 --wait") < got.index(one)
+    assert got.index(two) < got.index("autopilot digest --record")
+
+
+def test_tier3_exit_5_moves_to_the_next_project(world: dict[str, object]) -> None:
+    _tier3(world)
+    result = run(world, FAKE_EXEC_LEFT_alpha="1")
+    assert result.returncode == 0, result.stderr
+    one = "--project alpha autopilot execute --wait"
+    two = "--project beta autopilot execute --wait"
+    assert _executes(world) == [one, one] + [two] * 3
+
+
+def test_tier3_stops_when_the_cap_is_reached(world: dict[str, object]) -> None:
+    _tier3(world)
+    result = run(world, FAKE_BUDGET_RUNS="2")
+    assert result.returncode == 0, result.stderr
+    assert _executes(world) == ["--project alpha autopilot execute --wait"] * 2
+    log = next((world["state"] / "logs").glob("*.log")).read_text()  # type: ignore[operator]
+    assert "daily cap reached" in log
+
+
+def test_tier3_unreadable_budget_starts_nothing_and_fails(world: dict[str, object]) -> None:
+    _tier3(world)
+    result = run(world, FAKE_BUDGET_RC="1")
+    assert result.returncode == 1
+    assert _executes(world) == []
+    assert "autopilot digest --record" in calls(world)
+
+
+def test_tier3_failure_stops_that_project_and_fails_the_run(world: dict[str, object]) -> None:
+    _tier3(world)
+    result = run(world, FAKE_EXEC_RC="2")
+    assert result.returncode == 1
+    assert _executes(world) == [
+        "--project alpha autopilot execute --wait",
+        "--project beta autopilot execute --wait",
+    ]
+
+
+def test_tier3_dry_run_writes_nothing(world: dict[str, object]) -> None:
+    _tier3(world)
+    result = run(world, "--dry-run")
+    assert result.returncode == 0
+    assert "[dry-run] execute-<active-project>-1:" in result.stdout
+    assert calls(world) == []
+    assert not (world["state"]).exists()  # type: ignore[attr-defined]

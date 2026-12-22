@@ -24,3 +24,9 @@ weekly_delivery = "none"
 
 # Tests only: replaces `uv run --project <runtime_dir>/platform factory`.
 # cli_command = "/path/to/fake-factory"
+
+# Selected plan items: after screening, carry out up to 3 items per active project that the
+# researcher ticked in the weekly plan (`factory autopilot execute`), each once, budget checked
+# before each start. Human acts (snowball rounds, protocol amendments, notices) are never run;
+# they are closed as links to the hub. Off until the weekly plan has been used by hand.
+tier3_execute = false

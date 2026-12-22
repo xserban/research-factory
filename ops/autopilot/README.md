@@ -24,6 +24,11 @@ lives here; every decision is a `factory` command.
    runs, not inside one: a run that starts under the cap may end over it, by at most what one
    capped run costs. A run whose log reports no cost (killed before its result line) counts
    $1.00 against the cap, never as free.
+3b. Selected plan items, only when the config sets `tier3_execute = true` (default off). Per active
+   project, up to 3 times: `autopilot budget` (exit 3 stops all starts; another failure stops and
+   marks the run failed), then `--project SLUG autopilot execute --wait`, which carries out the
+   first item the researcher ticked in the weekly plan, once (exit 5: nothing pending, next
+   project; other non-zero: that project stops, run failed). Human acts are closed as links.
 4. `autopilot digest --record`, then a desktop notification with the top titles.
 
 A step that fails does not stop the others; the script then exits 1. If the switch cannot be
