@@ -26,7 +26,7 @@ def item(item_id: str, action: str | None, targets: tuple[str, ...] = ()) -> Dec
 
 ITEMS = (
     item("I01", "screen-backlog"),
-    item("I02", "mine:technique-v3"),
+    item("I02", "mine:m-technique-v3"),
     item("I03", "snowball-round"),
     item("I04", "feed-send", ("2401.01234",)),
     item("I05", "references-new"),
@@ -74,7 +74,9 @@ def test_targets_only_for_feed_send() -> None:
         make(DecisionLevel.MAINTENANCE, item("I01", "feed-send", ("not an entry",)))
 
 
-@pytest.mark.parametrize("bad", ["mine:", "mine:Bad", "mine:a_b", "run-everything", "mine:a--b"])
+@pytest.mark.parametrize(
+    "bad", ["mine:", "mine:Bad", "mine:a_b", "run-everything", "mine:m-a--b", "mine:x-1"]
+)
 def test_bad_actions_are_refused(bad: str) -> None:
     with pytest.raises(ValidationError):
         make(DecisionLevel.MAINTENANCE, item("I01", bad))
@@ -83,7 +85,7 @@ def test_bad_actions_are_refused(bad: str) -> None:
 def test_action_classes() -> None:
     assert action_class("screen-backlog") == "run"
     assert action_class("extract-new") == "run"
-    assert action_class("mine:x-1") == "run"
+    assert action_class("mine:m-x-1") == "run"
     assert action_class("references-new") == "deterministic"
     assert action_class("watch-full-replay") == "link"
     for kind in ("feed-send", "snowball-round", "protocol-amend", "notice-assess"):
@@ -91,7 +93,7 @@ def test_action_classes() -> None:
         assert not is_executable(kind)
     assert runner_stage("screen-backlog") == "screen"
     assert runner_stage("extract-new") == "extract"
-    assert runner_stage("mine:x-1") == "mine:x-1"
+    assert runner_stage("mine:m-x-1") == "mine:m-x-1"
     assert runner_stage("references-new") is None
     with pytest.raises(ValueError):
         action_class("nope")

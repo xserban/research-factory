@@ -18,7 +18,7 @@ from typing import Final, Literal
 
 ACTION_RE: Final = (
     r"^(screen-backlog|extract-new|references-new|feed-send|snowball-round|protocol-amend"
-    r"|notice-assess|watch-full-replay|mine:[a-z0-9]+(-[a-z0-9]+)*)$"
+    r"|notice-assess|watch-full-replay|mine:m-[a-z0-9]+(-[a-z0-9]+)*)$"
 )
 _ACTION = re.compile(ACTION_RE)
 
