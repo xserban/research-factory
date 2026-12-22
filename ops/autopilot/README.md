@@ -21,7 +21,9 @@ lives here; every decision is a `factory` command.
    them and marks the run failed (fails closed). Then `--project SLUG queue process --stage screen
    --cap N --wait`. The runner's watcher runs `queue advance` after each run, which fetches full
    text for the papers added from the feed that screening promoted. The cap is checked between
-   runs, not inside one: a run that starts under the cap may end a little over it.
+   runs, not inside one: a run that starts under the cap may end over it, by at most what one
+   capped run costs. A run whose log reports no cost (killed before its result line) counts
+   $1.00 against the cap, never as free.
 4. `autopilot digest --record`, then a desktop notification with the top titles.
 
 A step that fails does not stop the others; the script then exits 1. If the switch cannot be
@@ -29,7 +31,12 @@ read (any exit other than 0 or 4), nothing runs and the script exits 1: it fails
 missing `autopilot` subcommand (exit 2) is logged as "not installed yet" and skipped. One `flock` on
 `state/run.lock` stops two runs overlapping.
 
-`weekly.sh`, Monday 07:30 (`Persistent=true`), same config, same lock file, same fail-closed switch:
+`weekly.sh`, Monday 07:30 (`Persistent=true`), same config, same fail-closed switch. It shares
+`state/run.lock` with `daily.sh` but waits for it (up to 3 hours, `AUTOPILOT_LOCK_WAIT`): Monday's
+daily digest describes Sunday and must be recorded first. A wait that times out exits 1.
+A daily digest describes the day before its cutoff, so the week Monday..Sunday is read from the
+digests cut Tuesday..next Monday; spend is read from the run logs of the week.
+
 
 1. `factory autopilot enabled`; if off, stop.
 2. `factory autopilot weekly --week <last week> --out state/weekly/YYYY-Www.md`: the computed weekly

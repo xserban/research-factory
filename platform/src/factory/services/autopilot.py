@@ -32,6 +32,7 @@ from factory.errors import FactoryValidationError, ValidationIssue
 from factory.events.envelope import Actor
 from factory.model.autopilot import (
     DIGEST_TOP,
+    UNPRICED_RUN_ESTIMATE_USD,
     WEEKLY_TOP,
     AutopilotBudget,
     AutopilotDigestRecorded,
@@ -148,14 +149,19 @@ def _project_row(slug: str, project: Project, since: str | None, cutoff: str) ->
     )
 
 
-def _day_runs(settings: Settings, day: date, clock: Clock) -> list[tuple[str, RunCost]]:
-    """`(slug, run)` for the runs started on local `day` in every eligible project. Every eligible
+def _day_runs(
+    settings: Settings, day: date | frozenset[date], clock: Clock
+) -> list[tuple[str, RunCost]]:
+    """`(slug, run)` for the runs started on local `day` (or any of the days) in every eligible
+    project, each log read once. Every eligible
     project counts, active or not: a run of a project switched off today still spent money
     against today's cap."""
+    days = day if isinstance(day, frozenset) else frozenset({day})
     found: list[tuple[str, RunCost]] = []
     for slug in autopilot_settings.eligible_projects(settings, clock=clock):
         for run in all_run_costs(_open(settings, slug, clock)):
-            if _local_day(datetime.fromisoformat(run.started_at)) == day:
+            started = _local_day(datetime.fromisoformat(run.started_at))
+            if started in days:
                 found.append((slug, run))
     return found
 
@@ -176,14 +182,17 @@ def budget(settings: Settings, *, clock: Clock | None = None) -> AutopilotBudget
     runs = _day_runs(settings, day, clock)
     spent = round(sum(r.cost_usd for _, r in runs if r.cost_usd is not None), 6)
     cap = autopilot_settings.current(settings, clock=clock).daily_cap_usd
-    remaining = max(0.0, round(cap - spent, 6))
+    unpriced = tuple(f"{slug}/{r.run_id}" for slug, r in runs if r.cost_usd is None)
+    estimate = round(len(unpriced) * UNPRICED_RUN_ESTIMATE_USD, 6)
+    remaining = max(0.0, round(cap - spent - estimate, 6))
     return AutopilotBudget(
         day=day.isoformat(),
         cap_usd=cap,
         spent_usd=spent,
         remaining_usd=remaining,
         exhausted=remaining <= 0.0,
-        unpriced_runs=tuple(f"{slug}/{r.run_id}" for slug, r in runs if r.cost_usd is None),
+        unpriced_runs=unpriced,
+        unpriced_estimate_usd=estimate,
     )
 
 
@@ -488,29 +497,35 @@ def _digests(settings: Settings, clock: Clock) -> list[DailyDigest]:
 
 def weekly_summary(settings: Settings, *, clock: Clock, week: str | None = None) -> WeeklySummary:
     """The ISO `week` (local time; default the last one ended) rolled up from the recorded daily
-    digests whose cutoff falls in it. No other source is read. Papers are deduplicated by url or
-    title, best score first (no score last, then first seen), at most `WEEKLY_TOP`. Project rows
-    cover the projects active now: counts are summed, `waiting` is the last digest's. Spend is
-    the sum over days of the last digest's spend of the day."""
+    digests that describe its days. A digest describes the local day before its cutoff: the
+    morning digest reports what came in since the previous morning, so the week Monday..Sunday is
+    read from the digests cut Tuesday..the next Monday. Papers are deduplicated by url (by title
+    only when a paper has no url), best score first (no score last, then first seen), at most
+    `WEEKLY_TOP`. Project rows cover the projects active now: counts are summed, `waiting` is the
+    last digest's. Spend is not read from the digests: it is the cost of the runs started in the
+    week (local days Monday..Sunday) in every eligible project, read from the run logs as the
+    daily budget is."""
     today = _local_day(clock.now())
     monday = _week_start(week, today)
     iso = monday.isocalendar()
     label = f"{iso.year}-W{iso.week:02d}"
     days = [monday + timedelta(days=n) for n in range(7)]
-    mine = [d for d in _digests(settings, clock) if monday <= _local_day(_cutoff(d)) <= days[-1]]
+    mine = [d for d in _digests(settings, clock) if monday <= _described(d) <= days[-1]]
     by_day: dict[date, list[DailyDigest]] = {}
     for d in mine:
-        by_day.setdefault(_local_day(_cutoff(d)), []).append(d)
+        by_day.setdefault(_described(d), []).append(d)
 
     papers: list[DigestPaper] = []
     urls: set[str] = set()
     titles: set[str] = set()
     for d in mine:
         for paper in d.top:
-            if (paper.url is not None and paper.url in urls) or paper.title in titles:
-                continue
             if paper.url is not None:
+                if paper.url in urls:
+                    continue
                 urls.add(paper.url)
+            elif paper.title in titles:
+                continue
             titles.add(paper.title)
             papers.append(paper)
     papers.sort(key=lambda p: (p.score is None, -(p.score or 0.0)))
@@ -533,13 +548,15 @@ def weekly_summary(settings: Settings, *, clock: Clock, week: str | None = None)
                 failed_runs=sum(p.failed_runs for p in seen),
             )
         )
-    spent = sum(group[-1].cost.spent_usd for group in by_day.values())
+    week_runs = _day_runs(settings, frozenset(days), clock)
+    spent = sum(r.cost_usd for _, r in week_runs if r.cost_usd is not None)
     return WeeklySummary(
         week=label,
         start=days[0].isoformat(),
         end=days[-1].isoformat(),
         days_covered=len(by_day),
-        days_missing=tuple(d.isoformat() for d in days if d not in by_day and d <= today),
+        # a day is described by the next morning's digest: today's is not due yet
+        days_missing=tuple(d.isoformat() for d in days if d not in by_day and d < today),
         top=tuple(papers[:WEEKLY_TOP]),
         projects=tuple(rows),
         spent_usd=round(spent, 6),
@@ -549,6 +566,11 @@ def weekly_summary(settings: Settings, *, clock: Clock, week: str | None = None)
 
 def _cutoff(d: DailyDigest) -> datetime:
     return datetime.fromisoformat(d.cutoff)
+
+
+def _described(d: DailyDigest) -> date:
+    """The local day a digest describes: the day before its cutoff (see `weekly_summary`)."""
+    return _local_day(_cutoff(d)) - timedelta(days=1)
 
 
 def render_weekly_markdown(s: WeeklySummary) -> str:

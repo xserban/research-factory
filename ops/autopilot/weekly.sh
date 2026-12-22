@@ -2,7 +2,7 @@
 # Autopilot weekly run: the computed weekly summary as a Markdown file, a notification and the
 # optional delivery hook. See README.md.
 # Usage: weekly.sh [--dry-run]   (env AUTOPILOT_WEEK=YYYY-Www summarises that week)
-# Exit: 0 all steps ok (or off / lock held), 1 some step failed.
+# Exit: 0 all steps ok (or off), 1 some step failed or the lock wait timed out.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -109,13 +109,19 @@ capture() {
 }
 
 # --- lock ---
+# Shared with daily.sh, but waited for: on Monday the 06:30 daily run (tier 2 screening) may still
+# hold it at 07:30, and its digest describes Sunday, which this summary needs. A wait that times
+# out is a failure (exit 1, in the heartbeat), never a silent skip.
+LOCK_WAIT="${AUTOPILOT_LOCK_WAIT:-10800}"
 if ((DRY)); then
-    echo "[dry-run] flock -n $STATE/run.lock"
+    echo "[dry-run] flock -w $LOCK_WAIT $STATE/run.lock"
 else
     exec 9>"$STATE/run.lock"
-    if ! flock -n 9; then
-        log "another autopilot run holds the lock; exiting"
-        exit 0
+    if ! flock -w "$LOCK_WAIT" 9; then
+        log "another autopilot run held the lock for ${LOCK_WAIT}s; weekly summary not made"
+        FAILED=1
+        write_heartbeat
+        exit 1
     fi
 fi
 
