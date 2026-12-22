@@ -100,9 +100,11 @@ from sqlalchemy import text
 from factory.clock import Clock
 from factory.config import Settings
 from factory.errors import FactoryError, FactoryValidationError, ValidationIssue
+from factory.events.envelope import Actor
 from factory.model.feed import FeedNote, FeedReaction
 from factory.model.screening import Channel
 from factory.services import activity as activity_service
+from factory.services import autopilot_settings as aps
 from factory.services import dashboard as dashboard_service
 from factory.services import export_works as export_works_service
 from factory.services import (
@@ -115,6 +117,7 @@ from factory.services import (
     hub_learn,
     hub_serve,
     site_auth,
+    site_autopilot,
     site_backlog,
     site_catalog_page,
     site_create,
@@ -2146,8 +2149,10 @@ class MainHub:
             return 200, "text/html; charset=utf-8", page.encode()
         if path.partition("?")[0] == "/feed" or path.startswith("/feed/"):
             return self.feed_route(path)
-        if path in ("/backlog", "/catalog"):
+        if path in ("/backlog", "/catalog", "/autopilot"):
             return 301, path + "/", b""
+        if path == "/autopilot/":
+            return 200, "text/html; charset=utf-8", self.autopilot_page().encode()
         if path == "/backlog/":
             doc = site_backlog.render_backlog()
             return 200, "text/html; charset=utf-8", doc.encode()
@@ -2416,12 +2421,51 @@ class MainHub:
             "ranking_id": result.ranking_id,
         }
 
+    def autopilot_page(self) -> str:
+        """The Autopilot page: the setting, the eligible projects, the state and the digest."""
+        env = self._factory_feed
+        if env is None:
+            return site_autopilot.render_off(self.hub_token())
+        eligible = aps.eligible_projects(env.settings, clock=env.clock)
+        registry = site_portal.load_registry(self._root)
+        titles = dict(site_portal.listed(eligible, registry))
+        data = site_autopilot.collect(
+            aps.current(env.settings, clock=env.clock),
+            eligible,
+            titles,
+            settings=env.settings,
+            state_dir=site_autopilot.state_dir(),
+            timer_path=site_autopilot.timer_path(),
+        )
+        return site_autopilot.render(data, self.hub_token())
+
+    def autopilot_configure(self, body: dict[str, Any]) -> tuple[int, dict[str, object]]:
+        """`POST /api/autopilot/configure` on the main hub: the switches and caps, recorded as an
+        `autopilot.configured` event by the local human. Invalid input writes nothing (400)."""
+        env = self._factory_feed
+        if env is None:
+            return 503, _issues(ValidationIssue("autopilot", "the factory scope is off"))
+        kw, bad = site_autopilot.parse_body(body)
+        if bad:
+            return 400, _issues(*(ValidationIssue(f, r) for f, r in bad))
+        actor = Actor(
+            kind="human", id=env.settings.user, user=env.settings.user, session=env.session
+        )
+        try:
+            aps.configure(env.settings, actor, clock=env.clock, **kw)
+        except FactoryValidationError as exc:
+            return 400, _issues(*exc.issues)
+        except FactoryError as exc:
+            return 403, _issues(ValidationIssue("permission", str(exc)))
+        return 200, site_autopilot.settings_json(aps.current(env.settings, clock=env.clock))
+
     def acts(self) -> dict[str, Callable[[dict[str, Any]], tuple[int, dict[str, object]]]]:
         return {
             "/api/feed/react": self.factory_react,
             "/api/feed/train": self.factory_train,
             "/api/feed/run": lambda _body: self.start_feed_run(refetch=False),
             "/api/feed/refetch": lambda _body: self.start_feed_run(refetch=True),
+            "/api/autopilot/configure": self.autopilot_configure,
             "/api/projects/create": self.create_project,
             "/api/inbox/add": self.inbox_add,
         }

@@ -109,6 +109,23 @@ FEED_SPEC = ModuleSpec(
 
 FEED_MODULE = RuleModule(FEED_SPEC)
 
+AUTOPILOT_SPEC = ModuleSpec(
+    name="autopilot",
+    kind=ModuleKind.RETRIEVAL,
+    events=EventFamily(
+        types=("autopilot.configured", "autopilot.digest_recorded"),
+        tables=(),
+        note=(
+            "Autopilot settings and daily digests (slice 10, decisions 175 and 176), written in "
+            "the factory scope, whose tables are not the project projection's. configured is a "
+            "human act; digest_recorded a system act."
+        ),
+    ),
+    checks=(),
+)
+
+AUTOPILOT_MODULE = RuleModule(AUTOPILOT_SPEC)
+
 RUNNER_SPEC = ModuleSpec(
     name="runner",
     kind=ModuleKind.RETRIEVAL,

@@ -18,6 +18,7 @@ from factory.cli import appraisal_render, evidence_render, portfolio_render, ren
 from factory.cli.activity import activity_cmd
 from factory.cli.admin import member_app, token_app, user_app
 from factory.cli.answers import answers_app
+from factory.cli.autopilot import autopilot_app
 from factory.cli.bench import bench_app
 from factory.cli.brief import brief_app
 from factory.cli.chat import chat_app
@@ -582,6 +583,7 @@ app.add_typer(passages_app)
 app.add_typer(fulltext_app)
 app.add_typer(library_app)
 app.add_typer(feed_app)
+app.add_typer(autopilot_app)
 app.add_typer(document_app)
 app.add_typer(extract_app)
 app.add_typer(miner_app)

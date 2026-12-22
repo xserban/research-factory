@@ -145,6 +145,8 @@ CLI_READS: frozenset[str] = frozenset(
         "dashboard export",
         "bench level",
         "conductor status",
+        "autopilot status",
+        "autopilot digest",
     )
 )
 """Commands with no `TOOL_PERMISSIONS` row because they record no research fact. `rebuild` and

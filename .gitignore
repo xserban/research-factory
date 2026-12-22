@@ -42,3 +42,7 @@ tmp/
 
 # Held-out seeds are never tracked (CLAUDE.md pilot hold-out). Kept outside git; see decision 37.9.
 docs/pilot/heldout-seeds.md
+
+# Autopilot local state and config
+ops/autopilot/state/
+ops/autopilot/config.toml

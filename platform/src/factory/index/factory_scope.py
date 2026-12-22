@@ -8,6 +8,8 @@ Invariants:
   rebuild too. A hand-written event stays in the log and counts for nothing.
 - A reaction counts only from a human actor (R-F3); a ranker training only from a system actor,
   and only as the next version (1, 2, ...); a ranking from a non-human actor.
+- The autopilot setting counts only from a human actor and the latest valid one wins (one row);
+  a digest record counts only from a system actor, once per event (decisions 175, 176).
 - The latest reaction of an entry is the one with the greatest event id. Labels are `like` and
   `dislike`; `unset` withdraws the label. The reading list is `save`, withdrawn by `unsave`.
   `dismiss` is neither.
@@ -17,7 +19,7 @@ from collections.abc import Mapping
 from typing import TypeVar
 
 from pydantic import JsonValue, ValidationError
-from sqlalchemy import Column, Float, Integer, MetaData, String, Table, func, insert, select
+from sqlalchemy import Column, Float, Integer, MetaData, String, Table, delete, func, insert, select
 from sqlalchemy.engine import Connection
 
 from factory.canonical import canonical_json
@@ -25,12 +27,13 @@ from factory.clock import format_ts
 from factory.events.catalog import EventCatalog, EventType, default_catalog
 from factory.events.envelope import Event
 from factory.index.projection import Handler, Projection, core_tables
+from factory.model.autopilot import AutopilotConfigured, AutopilotDigestRecorded
 from factory.model.base import StrictModel
 from factory.model.factory_scope import FACTORY_EVENT_TYPES
 from factory.model.feed import FeedRanked, FeedRankerTrained, FeedReacted, FeedReaction
 
 # Bump on any change to the tables or handlers below; the factory index is then rebuilt.
-FACTORY_PROJECTION_VERSION = "1"
+FACTORY_PROJECTION_VERSION = "2"
 
 _M = TypeVar("_M", bound=StrictModel)
 
@@ -85,6 +88,27 @@ def factory_tables(metadata: MetaData) -> dict[str, Table]:
             Column("library_versions", String, nullable=False),
             Column("state_blob", String, nullable=False),
             Column("triggered_by", String, nullable=False),
+            Column("ts", String, nullable=False),
+        ),
+        "autopilot": Table(
+            "factory_autopilot",
+            metadata,
+            Column("slot", Integer, primary_key=True),  # always 1: one row, the latest setting
+            Column("event_id", String, nullable=False),
+            Column("enabled", Integer, nullable=False),
+            Column("projects", String, nullable=False),
+            Column("daily_cap_usd", Float, nullable=False),
+            Column("screen_cap_per_project", Integer, nullable=False),
+            Column("actor", String, nullable=False),
+            Column("ts", String, nullable=False),
+        ),
+        "digests": Table(
+            "factory_autopilot_digests",
+            metadata,
+            Column("event_id", String, primary_key=True),
+            Column("cutoff", String, nullable=False),
+            Column("blob", String, nullable=False),
+            Column("counts", String, nullable=False),
             Column("ts", String, nullable=False),
         ),
     }
@@ -179,6 +203,47 @@ def _trained(tables: Mapping[str, Table]) -> Handler:
     return fold
 
 
+def _configured(tables: Mapping[str, Table]) -> Handler:
+    def fold(conn: Connection, event: Event) -> None:
+        payload = _parsed(AutopilotConfigured, event)
+        if payload is None or event.actor.kind != "human":
+            return
+        table = tables["autopilot"]
+        conn.execute(delete(table))
+        conn.execute(
+            insert(table).values(
+                slot=1,
+                event_id=event.id,
+                enabled=int(payload.enabled),
+                projects=canonical_json(list(payload.projects)).decode(),
+                daily_cap_usd=payload.daily_cap_usd,
+                screen_cap_per_project=payload.screen_cap_per_project,
+                actor=event.actor.id,
+                ts=format_ts(event.ts),
+            )
+        )
+
+    return fold
+
+
+def _digest(tables: Mapping[str, Table]) -> Handler:
+    def fold(conn: Connection, event: Event) -> None:
+        payload = _parsed(AutopilotDigestRecorded, event)
+        if payload is None or event.actor.kind != "system":
+            return
+        conn.execute(
+            insert(tables["digests"]).values(
+                event_id=event.id,
+                cutoff=payload.cutoff,
+                blob=payload.blob,
+                counts=canonical_json(dict[str, JsonValue](payload.counts)).decode(),
+                ts=format_ts(event.ts),
+            )
+        )
+
+    return fold
+
+
 def latest_reactions(
     conn: Connection, tables: Mapping[str, Table]
 ) -> dict[str, dict[str, str | None]]:
@@ -210,6 +275,8 @@ def factory_projection() -> tuple[Projection, dict[str, Table]]:
         "feed.reacted": _reacted(tables),
         "feed.ranked": _ranked(tables),
         "feed.ranker_trained": _trained(tables),
+        "autopilot.configured": _configured(tables),
+        "autopilot.digest_recorded": _digest(tables),
     }
     projection = Projection(
         version=FACTORY_PROJECTION_VERSION, metadata=metadata, handlers=handlers

@@ -83,7 +83,12 @@ def default_modules() -> ModuleRegistry:
         manuscripts, paper_reviews,
     ]  # fmt: skip
     return ModuleRegistry(
-        [*(m.MODULE for m in modules), retrieval.FEED_MODULE, retrieval.RUNNER_MODULE],
+        [
+            *(m.MODULE for m in modules),
+            retrieval.FEED_MODULE,
+            retrieval.RUNNER_MODULE,
+            retrieval.AUTOPILOT_MODULE,
+        ],
         catalog_names=default_catalog().names(),
         table_names=list(default_projection().metadata.tables),
     )

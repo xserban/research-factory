@@ -42,6 +42,8 @@ async def test_project_status_tool(settings: Settings, project: Project, clock: 
             "notice_list",
             "conclusion_status",
             "digest_get",
+            "autopilot_status",
+            "autopilot_digest",
             "notice_assess",
             "question_record",
             "seed_add",
