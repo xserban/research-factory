@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -637,6 +638,7 @@ def _plan_in(project: Project) -> str:
 def week_served(
     served: tuple[int, Settings],
     six: tuple[Settings, Project, Project],  # noqa: F811
+    clock: FixedClock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[int, Settings, Project, str, str]:
     port, settings = served
@@ -653,7 +655,11 @@ def week_served(
     )
     monkeypatch.setattr(feed_service, "send", lambda *a, **k: "itm_1")
     alpha = six[1]
-    return port, settings, alpha, _plan_in(alpha), token
+    plan = _plan_in(alpha)
+    # The fixed clock does not move: the hub's own project instance would mint its selection id
+    # in the same millisecond as the test's suggestion, and the random part could sort it first.
+    clock.advance(timedelta(seconds=1))
+    return port, settings, alpha, plan, token
 
 
 def test_page_shows_the_open_plan_of_an_active_project(

@@ -228,6 +228,8 @@ def select_plan(
         raise _refuse("actor", "only a human selects")
     if not isinstance(selected, (list, tuple)) or not all(isinstance(s, str) for s in selected):
         raise _refuse("selected", "must be a list of item ids")
+    if not selected and not note.strip():
+        raise _refuse("note", "an empty selection (none of these) needs a note that says why")
     project.index.sync()
     with project.index.connect() as conn:
         row = conn.execute(
