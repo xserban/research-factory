@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Autopilot daily run: tier 1 (mechanical intake), tier 2 (screening, budgeted, off unless
-# configured) and the daily digest. See README.md.
+# configured), selected plan items (tier 3, off unless configured) and the daily digest.
+# See README.md.
 # Usage: daily.sh [--dry-run]
 # Exit: 0 all steps ok (or off / lock held), 1 some step failed.
 set -uo pipefail
@@ -201,6 +202,49 @@ tier2_screening() {
     done
 }
 tier2_screening
+
+# --- selected plan items (spec 4.4): the items the researcher ticked in the weekly plan ---
+# Per active project up to ITEMS_PER_PROJECT items, one `autopilot execute --wait` each, the budget
+# read before each start. Off unless the config sets tier3_execute = true. Exit 5 = nothing
+# pending (next project); exit 3 of the budget ends all starts; any other failure ends that
+# project's items and marks the run failed (fails closed).
+ITEMS_PER_PROJECT=3
+tier3_execute() {
+    if ((TIER3_EXECUTE == 0)); then
+        log "selected plan items: off in the config"
+        return 0
+    fi
+    if ((TIER1 == 0)) || ((ACTIVE == 0)); then
+        log "selected plan items: no active projects"
+        return 0
+    fi
+    local slug n
+    for slug in "${PROJECTS[@]}"; do
+        [[ -n "$slug" ]] || continue
+        for ((n = 1; n <= ITEMS_PER_PROJECT; n++)); do
+            capture autopilot-budget "${CLI[@]}" autopilot budget
+            if ((STEP_RC == 3)); then
+                log "selected plan items: daily cap reached; no further items today"
+                return 0
+            elif ((STEP_RC != 0)); then
+                log "selected plan items: budget unreadable (exit $STEP_RC); no further items"
+                FAILED=1
+                return 0
+            fi
+            capture "execute-$slug-$n" "${CLI[@]}" --project "$slug" autopilot execute --wait
+            if ((STEP_RC == 5)); then
+                break
+            elif ((STEP_RC != 0)); then
+                log "selected plan items: $slug failed (exit $STEP_RC); no further items for it"
+                FAILED=1
+                break
+            fi
+            [[ -z "$CAPTURED" ]] || log "selected plan items: $slug: ${CAPTURED//$'\n'/ }"
+            ((DRY)) && break
+        done
+    done
+}
+tier3_execute
 
 # --- daily digest and notification ---
 run_step autopilot-digest "${CLI[@]}" autopilot digest --record

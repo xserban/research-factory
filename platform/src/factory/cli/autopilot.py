@@ -37,6 +37,7 @@ autopilot_app = typer.Typer(
 )
 
 OFF_EXIT = 4
+NOTHING_EXIT = 5
 
 
 @contextmanager
@@ -279,6 +280,49 @@ def screen_plan_cmd(ctx: typer.Context) -> None:
     state = _state(ctx)
     for target in ap.screen_plan(state.settings, clock=state.clock):
         typer.echo(f"{target.slug} {target.cap}")
+
+
+@autopilot_app.command("execute")
+def execute_cmd(
+    ctx: typer.Context,
+    wait: Annotated[
+        bool, typer.Option("--wait", help="Wait for a started run to end, then reconcile.")
+    ] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the JSON document.")] = False,
+) -> None:
+    """Carry out the first selected maintenance item of `--project` (an active project), once.
+    Exit 0 when something happened, 5 when nothing is pending, 2 on refusal."""
+    from factory.cli import main
+    from factory.services import autopilot_execute as ex
+
+    state = _state(ctx)
+    now = aps.current(state.settings, clock=state.clock)
+    project = main._resolve_project(state)
+    slug = project.paths.slug
+    if slug not in aps.active_projects(now, state.settings, clock=state.clock):
+        typer.echo(f"project: {slug} is not an active autopilot project", err=True)
+        raise typer.Exit(2)
+    with _refusals():
+        result = ex.execute_next(project, unit_cap=now.screen_cap_per_project)
+    if wait and result.status == "started" and result.run_id is not None:
+        from factory.services import runner
+
+        runner.wait(result.run_id)
+        ex.reconcile(project)
+    if as_json:
+        typer.echo(json.dumps(result.model_dump(mode="json"), indent=2))
+    else:
+        parts: list[str] = [result.status]
+        if result.item_id:
+            parts.append(f"{result.item_id} {result.action}")
+        for extra in (result.run_id, result.link, result.reason):
+            if extra:
+                parts.append(extra)
+        typer.echo(" | ".join(parts))
+    if result.status == "refused":
+        raise typer.Exit(2)
+    if result.status == "nothing":
+        raise typer.Exit(NOTHING_EXIT)
 
 
 @autopilot_app.command("status")

@@ -27,6 +27,7 @@ def load(path: Path) -> dict[str, str]:
         "WEEKLY_DELIVERY": str(raw.get("weekly_delivery", "none")),
         "TIER2_SCREENING": "1" if raw.get("tier2_screening", False) is True else "0",
         "TIER3_WEEKLY": "1" if raw.get("tier3_weekly", False) is True else "0",
+        "TIER3_EXECUTE": "1" if raw.get("tier3_execute", False) is True else "0",
         "CLI_COMMAND": str(raw.get("cli_command", "")),
     }
 

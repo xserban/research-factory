@@ -30,3 +30,9 @@ weekly_delivery = "none"
 # ticks its items; nothing runs without it). Off until the researcher has seen the tier 2 days.
 # Spends from the same daily cap; the run is skipped when the cap is reached.
 tier3_weekly = false
+
+# Selected plan items: after screening, carry out up to 3 items per active project that the
+# researcher ticked in the weekly plan (`factory autopilot execute`), each once, budget checked
+# before each start. Human acts (snowball rounds, protocol amendments, notices) are never run;
+# they are closed as links to the hub. Off until the weekly plan has been used by hand.
+tier3_execute = false
