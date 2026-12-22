@@ -571,7 +571,8 @@ def test_render_last_plan_states_and_links() -> None:
     html = sa.render(_payload(week=[WEEK]), "T")
     assert "Last selected plan" in html and "run_9" in html and "complete" in html
     assert "sent as you: sent 2" in html
-    assert html.count("yours to do <a href='/p/alpha/ui/'>") == 1  # the pending link item
+    # the pending link item points to the page where the act is done
+    assert html.count("yours to do <a href='/p/alpha/ui/protocol.html'>") == 1
     assert "waiting for the next daily run" in html
 
 

@@ -63,3 +63,20 @@ def runner_stage(action: str) -> str | None:
     if action.startswith("mine:") and is_valid_action(action):
         return action
     return None
+
+
+_LINK_PAGES: Final = {
+    "protocol-amend": "protocol.html",  # the amendment is recorded from the protocol page
+    "snowball-round": "protocol.html",  # a round is selected with the protocol (decision 158)
+    "notice-assess": "living.html",  # the living-review page lists the notices to assess
+    "watch-full-replay": "living.html",  # the watch plan and its cycles
+}
+
+
+def action_link(slug: str, action: str) -> str:
+    """Where the researcher does a human-act item: the project hub page for it, or the factory
+    feed for `feed-send` (normally already sent when the item was selected)."""
+    if action == "feed-send":
+        return "/feed/"
+    page = _LINK_PAGES.get(action)
+    return f"/p/{slug}/ui/{page}" if page else f"/p/{slug}/ui/"

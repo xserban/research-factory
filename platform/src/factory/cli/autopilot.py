@@ -329,6 +329,27 @@ def execute_cmd(
         raise typer.Exit(NOTHING_EXIT)
 
 
+@autopilot_app.command("fetch")
+def fetch_cmd(
+    ctx: typer.Context,
+    limit: Annotated[int, typer.Option("--limit", help="At most this many works (1 to 200).")] = 20,
+) -> None:
+    """Fetch full text, as the system, for the promoted works of `--project` (an active project)
+    with no document and no attempt yet, whatever brought them in. No model."""
+    from factory.cli import main, render
+
+    state = _state(ctx)
+    now = aps.current(state.settings, clock=state.clock)
+    project = main._resolve_project(state)
+    if project.paths.slug not in aps.active_projects(now, state.settings, clock=state.clock):
+        typer.echo(f"project: {project.paths.slug} is not an active autopilot project", err=True)
+        raise typer.Exit(2)
+    with _refusals():
+        summary = ap.fetch_promoted(project, limit=limit)
+    for line in render.fetch_lines(summary):
+        typer.echo(line)
+
+
 @autopilot_app.command("status")
 def status_cmd(
     ctx: typer.Context,

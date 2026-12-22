@@ -70,3 +70,19 @@ def test_latest_recorded_digest_is_the_stored_one(project: Project) -> None:
     found = latest_recorded_digest(project)
     assert found is not None and found.digest_id == digest_id
     assert found.digest.projects[0].slug == project.paths.slug
+
+
+def test_synthesis_page_count_leaves_weekly_notes_out(project: Project, agent: Actor) -> None:
+    from sqlalchemy import text
+
+    from factory.services.pages import SYNTHESIS_PAGE_COUNT_SQL
+
+    record_digest([project], digest_build([project]))
+    record_page(project, agent, WEEK, "Week 52", BODY)
+    project.index.sync()
+    with project.index.connect() as conn:
+        assert conn.execute(text(SYNTHESIS_PAGE_COUNT_SQL)).scalar() == 0
+        weekly = conn.execute(
+            text("SELECT COUNT(*) FROM event_refs WHERE ref = :w"), {"w": WEEK}
+        ).scalar()
+    assert weekly == 1

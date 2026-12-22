@@ -405,6 +405,7 @@ TOOL_PERMISSIONS: Mapping[str, Permission] = {
     "cli:queue runs": Permission.PROJECT_READ,
     "cli:queue process": Permission.WORK_RUN,
     "cli:autopilot execute": Permission.WORK_RUN,
+    "cli:autopilot fetch": Permission.WORK_RUN,
     "cli:queue advance": Permission.WORK_RUN,
     "cli:conductor start": Permission.WORK_RUN,
     "cli:conductor advance": Permission.WORK_RUN,

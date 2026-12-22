@@ -124,7 +124,7 @@ def test_link_item_is_closed_once_and_returns_the_link(
 ) -> None:
     dec = chosen(project, agent, human, "I02")
     got = ex.execute_next(project, unit_cap=3)
-    assert (got.status, got.link, got.outcome) == ("linked", ex.HUB_LINK, "linked")
+    assert (got.status, got.link, got.outcome) == ("linked", "/p/demo/ui/protocol.html", "linked")
     assert ap.item_state(project, dec, "I02").outcome == "linked"
     assert ex.execute_next(project, unit_cap=3).status == "nothing"
     assert fake_runs["started"] == []
@@ -135,7 +135,7 @@ def test_full_replay_is_a_human_act_closed_as_linked(
 ) -> None:
     dec = chosen(project, agent, human, "I04")
     got = ex.execute_next(project, unit_cap=3)
-    assert (got.status, got.link) == ("linked", ex.HUB_LINK)
+    assert (got.status, got.link) == ("linked", "/p/demo/ui/living.html")
     state = ap.item_state(project, dec, "I04")
     assert (state.status, state.outcome) == ("finished", "linked")
     assert ex.execute_next(project, unit_cap=3).status == "nothing"
@@ -395,3 +395,45 @@ def test_cli_refuses_when_the_budget_is_spent(
     result = _cli(settings)
     assert result.exit_code == 3
     assert ap.item_state(project, dec, "I01").status == "pending"
+
+
+def test_a_run_stopped_at_the_usage_limit_is_not_complete(
+    project: Project,
+    agent: Actor,
+    human: Actor,
+    fake_runs: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from factory.services import usage_limit
+
+    dec = chosen(project, agent, human, "I01")
+    assert ex.execute_next(project, unit_cap=3).status == "started"
+    fake_runs["outcomes"]["run_0"] = "complete"  # type: ignore[index]
+    monkeypatch.setattr(runner, "pending_units", lambda p, stage: {"screen": 4})
+    monkeypatch.setattr(usage_limit, "limit_stop", lambda p, r, stage_pending: object())
+    assert ex.reconcile(project) == ["I01"]
+    state = ap.item_state(project, dec, "I01")
+    assert state.outcome == "failed" and "usage limit" in (state.detail or "")
+
+
+def test_fetch_promoted_runs_as_the_system_for_any_route(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory.services import autopilot as autopilot_service
+
+    seen: dict[str, object] = {}
+
+    def fake_fetch(p: Project, **kw: object) -> object:
+        seen.update(kw)
+        return "summary"
+
+    monkeypatch.setattr(autopilot_service, "fetch_fulltext", fake_fetch)
+    assert autopilot_service.fetch_promoted(project, limit=7) == "summary"
+    actor = seen["actor"]
+    assert actor.kind == "system"  # type: ignore[attr-defined]
+    assert seen["limit"] == 7 and "work_ids" not in seen  # every promoted work, not feed-only
+
+
+def test_cli_fetch_refuses_an_inactive_project(settings: Settings, project: Project) -> None:
+    result = cli.invoke(app, ["--project", "demo", "autopilot", "fetch"], env=_env(settings.root))
+    assert result.exit_code == 2 and "not an active" in result.output

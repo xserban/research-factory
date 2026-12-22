@@ -37,6 +37,7 @@ from factory.services.flow_ledger import LedgerRow, flow_ledger
 from factory.services.hub_graph import CitationGraph, load_citation_graph
 from factory.services.human_queue import human_queue
 from factory.services.level_statement import level_statement
+from factory.services.pages import SYNTHESIS_PAGE_COUNT_SQL
 from factory.services.prisma import UNSPECIFIED, PrismaFlow, prisma_flow
 from factory.services.protocol import list_deviations
 from factory.services.site import status as site_status
@@ -694,7 +695,7 @@ def line_stations(project: Project, d: FlowData) -> list[dict[str, Any]]:
             or 0
         )
         pages = int(
-            conn.execute(text("SELECT COUNT(*) FROM events WHERE type = 'page.recorded'")).scalar()
+            conn.execute(text(SYNTHESIS_PAGE_COUNT_SQL)).scalar()
             or 0
         )
     ft = d.prisma.full_text

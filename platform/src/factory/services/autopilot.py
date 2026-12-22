@@ -51,6 +51,7 @@ from factory.services.context import Project, open_project
 from factory.services.factory_feed_actions import ranker_status
 from factory.services.factory_scope import factory_scope_exists, open_factory_scope
 from factory.services.feed_events import feed_events
+from factory.services.fulltext import FetchSummary, fetch_fulltext
 from factory.services.human_queue import human_queue
 from factory.services.prisma_update import update_work_ids
 from factory.services.run_costs import RunCost, all_run_costs
@@ -603,3 +604,18 @@ def render_weekly_markdown(s: WeeklySummary) -> str:
         lines.append(f"No digest on: {', '.join(s.days_missing)}")
     lines += ["", "Open the hub Autopilot page for the details: /autopilot/"]
     return "\n".join(lines) + "\n"
+
+
+def fetch_promoted(project: Project, *, limit: int = 20) -> FetchSummary:
+    """Fetch full text, as the system, for the promoted works of `project` that have neither a
+    document nor an attempt yet, whatever route brought them in (the watch, a search, the feed).
+    No model; `fetch_fulltext` records every attempt and keeps its own budget and gating. At most
+    `limit` works (1..200)."""
+    from factory.sources.fulltext.registry import default_routes
+
+    return fetch_fulltext(
+        project,
+        routes=default_routes(project.settings),
+        limit=limit,
+        actor=project.system_actor(),
+    )

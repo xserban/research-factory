@@ -24,14 +24,13 @@ from typing import Final, Literal
 
 from factory.errors import FactoryValidationError
 from factory.model.base import StrictModel
-from factory.model.maintenance import runner_stage
+from factory.model.maintenance import action_link, runner_stage
 from factory.services import autopilot_items as items
-from factory.services import pipeline, runner
+from factory.services import pipeline, runner, usage_limit
 from factory.services.autopilot_items import ItemState
 from factory.services.context import Project
 from factory.sources.registry import SourceFactory
 
-HUB_LINK: Final = "/autopilot/"
 """The hub page that lists the plan items the autopilot leaves to the researcher."""
 _DETAIL_MAX: Final = 300
 
@@ -59,7 +58,8 @@ def _clip(text: str) -> str:
 
 
 def reconcile(project: Project) -> list[str]:
-    """Record `autopilot.item_finished` (`complete`, or `failed` for a failed or lost run) for
+    """Record `autopilot.item_finished` (`complete`; `failed` for a failed or lost run, or for a
+    complete run that stopped at the usage limit with work left) for
     each started item whose run has ended; return the closed item ids. An item whose run is open,
     or that has no run, is left alone."""
     started = items.open_started(project)
@@ -72,16 +72,32 @@ def reconcile(project: Project) -> list[str]:
         outcome = runner.run_outcome(project, state.run_id)
         if outcome is None:
             continue
+        detail = f"run {outcome}"
+        if outcome == "complete" and _limit_stopped(project, state):
+            # The CLI exits 0 at the usage limit: the run is `complete` with work left.
+            outcome = "failed"
+            detail = "stopped at the usage limit with work left; `factory resume` continues it"
         items.record_item_finished(
             project,
             decision_id=state.decision_id,
             item_id=state.item_id,
             outcome="complete" if outcome == "complete" else "failed",
             run_id=state.run_id,
-            detail=f"run {outcome}",
+            detail=detail,
         )
         closed.append(state.item_id)
     return closed
+
+
+def _limit_stopped(project: Project, state: ItemState) -> bool:
+    """Whether the item's complete run stopped at the usage limit (`usage_limit.limit_stop`)."""
+    assert state.run_id is not None
+    stage = runner_stage(state.action)
+    try:
+        pending = stage is not None and sum(runner.pending_units(project, stage).values()) > 0
+    except FactoryValidationError:
+        pending = False
+    return usage_limit.limit_stop(project, state.run_id, stage_pending=pending) is not None
 
 
 def _result(state: ItemState, status: ExecuteStatus, **extra: str | None) -> ExecuteResult:
@@ -199,7 +215,8 @@ def execute_next(
     if not rest:
         if not links:
             return ExecuteResult(status="nothing")
-        return _result(links[0], "linked", link=HUB_LINK, outcome="linked").model_copy(
+        link = action_link(project.paths.slug, links[0].action)
+        return _result(links[0], "linked", link=link, outcome="linked").model_copy(
             update={"linked": linked}
         )
     return _execute_one(project, rest[0], unit_cap, lookup).model_copy(update={"linked": linked})

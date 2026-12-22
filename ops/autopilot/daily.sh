@@ -203,6 +203,15 @@ tier2_screening() {
 }
 tier2_screening
 
+# --- full-text fetch (no model, no cost): the promoted works of each active project with no
+# document and no attempt yet, whatever brought them in (the watch included), as the system ---
+if ((TIER1)); then
+    for slug in "${PROJECTS[@]}"; do
+        [[ -n "$slug" ]] || continue
+        run_step "fetch-$slug" "${CLI[@]}" --project "$slug" autopilot fetch --limit 20
+    done
+fi
+
 # --- selected plan items (spec 4.4): the items the researcher ticked in the weekly plan ---
 # Per active project up to ITEMS_PER_PROJECT items, one `autopilot execute --wait` each, the budget
 # read before each start. Off unless the config sets tier3_execute = true. Exit 5 = nothing

@@ -279,3 +279,13 @@ def test_a_hand_written_event_failing_a_guard_changes_nothing(
     assert ap.item_state(project, decision_id, "I01").status == "pending"
     project.index.rebuild()
     assert ap.item_state(project, decision_id, "I01").status == "pending"
+
+
+def test_action_link_points_to_the_page_of_the_act() -> None:
+    from factory.model.maintenance import action_link
+
+    assert action_link("demo", "protocol-amend") == "/p/demo/ui/protocol.html"
+    assert action_link("demo", "notice-assess") == "/p/demo/ui/living.html"
+    assert action_link("demo", "watch-full-replay") == "/p/demo/ui/living.html"
+    assert action_link("demo", "feed-send") == "/feed/"
+    assert action_link("demo", "screen-backlog") == "/p/demo/ui/"

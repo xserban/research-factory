@@ -31,6 +31,7 @@ from factory.services import pipeline as pipeline_service
 from factory.services import resume as resume_service
 from factory.services import runner as runner_service
 from factory.services import work_queue as work_queue_service
+from factory.services.pages import SYNTHESIS_PAGE_COUNT_SQL
 from factory.services.runner import MINE_PREFIX
 
 if TYPE_CHECKING:  # hub_build imports this module to register its builder
@@ -217,7 +218,7 @@ def stations(ctx: HubContext, pending: dict[str, int] | None = None) -> list[dic
         "SELECT COUNT(*) FROM extraction_rows WHERE superseded_by IS NULL "
         "AND pass_label = 'A' AND schema_ref LIKE 'm-%'",
     )
-    pages = _count(project, "SELECT COUNT(*) FROM events WHERE type = 'page.recorded'")
+    pages = _count(project, SYNTHESIS_PAGE_COUNT_SQL)
     drafts = _count(project, "SELECT COUNT(*) FROM events WHERE type = 'draft.released'")
     sought = ft.sought if ft.stage_run else None
     assessed = ft.assessed if ft.stage_run else None

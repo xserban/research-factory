@@ -29,6 +29,9 @@ lives here; every decision is a `factory` command.
    marks the run failed), then `--project SLUG autopilot execute --wait`, which carries out the
    first item the researcher ticked in the weekly plan, once (exit 5: nothing pending, next
    project; other non-zero: that project stops, run failed). Human acts are closed as links.
+3a. Full-text fetch, per active project, whatever tier 2 does: `--project SLUG autopilot fetch
+   --limit 20` fetches, as the system, full text for the promoted works with no document and no
+   attempt yet, whatever brought them in (the watch included). No model, no cost.
 4. `autopilot digest --record`, then a desktop notification with the top titles.
 
 A step that fails does not stop the others; the script then exits 1. If the switch cannot be

@@ -25,7 +25,7 @@ import collections
 import hashlib
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from pydantic import Field, JsonValue
 from sqlalchemy import text
@@ -118,6 +118,14 @@ WEEKLY_RULES = """RULES (weekly update)
 3. Do not cite `[[works/...]]` and do not quote: name a work by the title the digest gives.
 4. Plain Markdown, short: new works by route, conclusion changes, notices, what waits for the
    researcher. Begin with "# Weekly update <week>"."""
+
+
+SYNTHESIS_PAGE_COUNT_SQL: Final = (
+    "SELECT COUNT(*) FROM events e WHERE e.type = 'page.recorded' AND NOT EXISTS ("
+    "SELECT 1 FROM event_refs r WHERE r.event_id = e.id AND r.ref LIKE 'week:%')"
+)
+"""The number of recorded synthesis pages: `page.recorded` events less the weekly notes (each
+refers to its `week:` scope)."""
 
 
 def is_weekly(scope: str) -> bool:
@@ -442,9 +450,10 @@ def record_page(
         supersedes=supersedes,
     )
     with project.index.exclusive():
-        event = project.events.make(
-            "page.recorded", payload, actor, refs=(page_id,), input_blob=blob
-        )
+        # A weekly note also refers to its week, so counts of synthesis pages can leave it out
+        # (`SYNTHESIS_PAGE_COUNT_SQL`).
+        refs = (page_id, scope) if kind == "weekly-update" else (page_id,)
+        event = project.events.make("page.recorded", payload, actor, refs=refs, input_blob=blob)
         project.record([event])
     return payload, result
 

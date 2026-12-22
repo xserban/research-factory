@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from factory.config import Settings
+from factory.model.maintenance import action_link
 from factory.services import autopilot
 from factory.services.autopilot_settings import AutopilotSettings
 from factory.services.site_kit_page import kit_page
@@ -325,17 +326,22 @@ _STATE_WORDS: Final = {
 }
 
 
+def _yours(i: Mapping[str, Any], slug: str) -> str:
+    href = action_link(slug, str(i.get("action") or ""))
+    return f"yours to do <a href='{_e(href)}'>open the page where you do it</a>"
+
+
 def _item_state_text(i: Mapping[str, Any], slug: str) -> str:
     if i.get("state") == "finished" and i.get("outcome") == "linked":
         if i.get("action") == "feed-send":
             return "sent as you" + (f": {_e(i['detail'])}" if i.get("detail") else "")
-        return f"yours to do <a href='/p/{_e(slug)}/ui/'>open the project hub</a>"
+        return _yours(i, slug)
     if i.get("state") == "finished":
         return _e(i.get("outcome") or "finished") + (
             f" <span class='mono meta'>{_e(i['run_id'])}</span>" if i.get("run_id") else ""
         )
     if i.get("action_class") == "link":
-        return f"yours to do <a href='/p/{_e(slug)}/ui/'>open the project hub</a>"
+        return _yours(i, slug)
     return _e(_STATE_WORDS.get(str(i.get("state")), i.get("state")))
 
 

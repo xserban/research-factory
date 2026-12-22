@@ -367,3 +367,23 @@ def test_tier3_dry_run_writes_nothing(world: dict[str, object]) -> None:
     assert "[dry-run] execute-<active-project>-1:" in result.stdout
     assert calls(world) == []
     assert not (world["state"]).exists()  # type: ignore[attr-defined]
+
+
+
+def test_fetch_runs_for_each_active_project_after_screening(world: dict[str, object]) -> None:
+    _tier2(world)
+    result = run(world, FAKE_PLAN="alpha 5\n")
+    assert result.returncode == 0, result.stderr
+    got = calls(world)
+    fetches = [c for c in got if c.endswith("autopilot fetch --limit 20")]
+    assert fetches == [
+        "--project alpha autopilot fetch --limit 20",
+        "--project beta autopilot fetch --limit 20",
+    ]
+    assert got.index(_screens(world)[0]) < got.index(fetches[0])
+    assert got.index(fetches[-1]) < got.index("autopilot digest --record")
+
+
+def test_fetch_runs_even_with_tier2_off(world: dict[str, object]) -> None:
+    assert run(world).returncode == 0
+    assert "--project alpha autopilot fetch --limit 20" in calls(world)
