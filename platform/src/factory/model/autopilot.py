@@ -84,6 +84,28 @@ class DigestCost(StrictModel):
     unpriced_runs: int
 
 
+class AutopilotBudget(StrictModel):
+    """Today's agent spend against the daily cap (spec 5.2). `remaining_usd` is never negative;
+    `exhausted` holds when it is 0. `unpriced_runs` names (`slug/run_id`) the runs of the day whose
+    log reports no cost: they count as 0."""
+
+    day: str
+    cap_usd: float
+    spent_usd: float
+    remaining_usd: float
+    exhausted: bool
+    unpriced_runs: tuple[str, ...]
+
+
+class ScreenTarget(StrictModel):
+    """One active project with screening units pending (pass A) and the cap of its next run:
+    the smaller of the pending count and the configured per-project screen cap."""
+
+    slug: str
+    pending: int = Field(ge=1)
+    cap: int = Field(ge=1)
+
+
 class DailyDigest(StrictModel):
     day: str
     cutoff: str

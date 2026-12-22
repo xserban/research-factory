@@ -33,6 +33,7 @@ from factory.events.envelope import Actor
 from factory.model.autopilot import (
     DIGEST_TOP,
     WEEKLY_TOP,
+    AutopilotBudget,
     AutopilotDigestRecorded,
     AutopilotStatus,
     DailyDigest,
@@ -40,9 +41,10 @@ from factory.model.autopilot import (
     DigestPaper,
     DigestProject,
     ProjectActivity,
+    ScreenTarget,
     WeeklySummary,
 )
-from factory.services import autopilot_settings
+from factory.services import autopilot_settings, runner
 from factory.services import factory_feed as ff
 from factory.services.context import Project, open_project
 from factory.services.factory_feed_actions import ranker_status
@@ -50,7 +52,7 @@ from factory.services.factory_scope import factory_scope_exists, open_factory_sc
 from factory.services.feed_events import feed_events
 from factory.services.human_queue import human_queue
 from factory.services.prisma_update import update_work_ids
-from factory.services.run_costs import all_run_costs
+from factory.services.run_costs import RunCost, all_run_costs
 
 _READ_SESSION = "0" * 26  # a read opens the scopes but never mints an event
 LAST: Final = "last"
@@ -146,22 +148,58 @@ def _project_row(slug: str, project: Project, since: str | None, cutoff: str) ->
     )
 
 
-def _spend(settings: Settings, day: date, clock: Clock) -> tuple[float, int]:
-    """`(spent, unpriced)`: cost of the runs started on local `day` in every eligible project, and
-    how many of them report none. Every eligible project counts, active or not: a run of a
-    project switched off today still spent money against today's cap."""
-    spent = 0.0
-    unpriced = 0
+def _day_runs(settings: Settings, day: date, clock: Clock) -> list[tuple[str, RunCost]]:
+    """`(slug, run)` for the runs started on local `day` in every eligible project. Every eligible
+    project counts, active or not: a run of a project switched off today still spent money
+    against today's cap."""
+    found: list[tuple[str, RunCost]] = []
     for slug in autopilot_settings.eligible_projects(settings, clock=clock):
         for run in all_run_costs(_open(settings, slug, clock)):
-            started = datetime.fromisoformat(run.started_at)
-            if _local_day(started) != day:
-                continue
-            if run.cost_usd is None:
-                unpriced += 1
-            else:
-                spent += run.cost_usd
-    return round(spent, 6), unpriced
+            if _local_day(datetime.fromisoformat(run.started_at)) == day:
+                found.append((slug, run))
+    return found
+
+
+def _spend(settings: Settings, day: date, clock: Clock) -> tuple[float, int]:
+    """`(spent, unpriced)`: cost of the runs started on local `day` in every eligible project, and
+    how many of them report none."""
+    runs = [run for _, run in _day_runs(settings, day, clock)]
+    spent = sum(run.cost_usd for run in runs if run.cost_usd is not None)
+    return round(spent, 6), sum(1 for run in runs if run.cost_usd is None)
+
+
+def budget(settings: Settings, *, clock: Clock | None = None) -> AutopilotBudget:
+    """Today's spend (local day) against the daily cap of the latest `autopilot.configured`.
+    Reads only."""
+    clock = clock or SystemClock()
+    day = _local_day(clock.now())
+    runs = _day_runs(settings, day, clock)
+    spent = round(sum(r.cost_usd for _, r in runs if r.cost_usd is not None), 6)
+    cap = autopilot_settings.current(settings, clock=clock).daily_cap_usd
+    remaining = max(0.0, round(cap - spent, 6))
+    return AutopilotBudget(
+        day=day.isoformat(),
+        cap_usd=cap,
+        spent_usd=spent,
+        remaining_usd=remaining,
+        exhausted=remaining <= 0.0,
+        unpriced_runs=tuple(f"{slug}/{r.run_id}" for slug, r in runs if r.cost_usd is None),
+    )
+
+
+def screen_plan(settings: Settings, *, clock: Clock | None = None) -> tuple[ScreenTarget, ...]:
+    """The active projects with screening units pending (pass A, title-abstract and full text),
+    sorted by slug, each with the cap of its next `screen` run. Reads only; checks no budget
+    (the caller checks `budget` before each run)."""
+    clock = clock or SystemClock()
+    setting = autopilot_settings.current(settings, clock=clock)
+    targets: list[ScreenTarget] = []
+    for slug in autopilot_settings.active_projects(setting, settings, clock=clock):
+        pending = sum(runner.pending_units(_open(settings, slug, clock), "screen").values())
+        if pending > 0:
+            cap = min(pending, setting.screen_cap_per_project)
+            targets.append(ScreenTarget(slug=slug, pending=pending, cap=cap))
+    return tuple(targets)
 
 
 def _first_fetched(settings: Settings, clock: Clock, slugs: tuple[str, ...]) -> dict[str, datetime]:

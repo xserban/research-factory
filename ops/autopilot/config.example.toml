@@ -12,6 +12,11 @@ notify_command = "notify-send"
 # Budget per project for `notices check --budget N`.
 notices_budget = 50
 
+# Tier 2: one budgeted agent screening run per active project with pending units, after tier 1.
+# Off until the researcher has checked a week of tier 1 (plan gate); the daily cap and the
+# per-project screen cap are set in the hub (Autopilot page) or with `factory autopilot cap`.
+tier2_screening = false
+
 # What weekly.sh does with the weekly Markdown file after writing it. "none" (or absent): nothing.
 # "gmail-draft": call deliver_gmail_draft.sh FILE, which creates a Gmail DRAFT, never a sent mail.
 # Credentials never go in this file or in the repository.

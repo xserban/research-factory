@@ -252,6 +252,35 @@ def weekly_cmd(
         typer.echo(markdown, nl=False)
 
 
+@autopilot_app.command("budget")
+def budget_cmd(
+    ctx: typer.Context,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the JSON document.")] = False,
+) -> None:
+    """Today's agent spend against the daily cap. Exit 3 when nothing remains. Reads only."""
+    state = _state(ctx)
+    now = ap.budget(state.settings, clock=state.clock)
+    if as_json:
+        typer.echo(json.dumps(now.model_dump(mode="json"), indent=2))
+    else:
+        typer.echo(
+            f"{now.day}: spent ${now.spent_usd:.2f} of ${now.cap_usd:.2f}, "
+            f"remaining ${now.remaining_usd:.2f}"
+            + (f" ({len(now.unpriced_runs)} runs report no cost)" if now.unpriced_runs else "")
+        )
+    if now.exhausted:
+        raise typer.Exit(3)
+
+
+@autopilot_app.command("screen-plan")
+def screen_plan_cmd(ctx: typer.Context) -> None:
+    """One line `SLUG CAP` per active project with screening pending; nothing when none. For
+    `daily.sh`. Reads only; checks no budget."""
+    state = _state(ctx)
+    for target in ap.screen_plan(state.settings, clock=state.clock):
+        typer.echo(f"{target.slug} {target.cap}")
+
+
 @autopilot_app.command("status")
 def status_cmd(
     ctx: typer.Context,

@@ -147,6 +147,9 @@ CLI_READS: frozenset[str] = frozenset(
         "conductor status",
         "autopilot status",
         "autopilot digest",
+        "autopilot weekly",
+        "autopilot budget",
+        "autopilot screen-plan",
     )
 )
 """Commands with no `TOOL_PERMISSIONS` row because they record no research fact. `rebuild` and

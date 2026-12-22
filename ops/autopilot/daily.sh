@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Autopilot daily run: tier 1 (mechanical intake) and the daily digest. See README.md.
+# Autopilot daily run: tier 1 (mechanical intake), tier 2 (screening, budgeted, off unless
+# configured) and the daily digest. See README.md.
 # Usage: daily.sh [--dry-run]
 # Exit: 0 all steps ok (or off / lock held), 1 some step failed.
 set -uo pipefail
@@ -155,10 +156,49 @@ else
     log "projects unreadable (exit $STEP_RC); tier 1 skipped"
 fi
 
-# --- tier 2: judgement on intake (screening) ---
+# --- tier 2: judgement on intake (screening; spec 4.2) ---
+# One `screen` run per planned project (pending units, cap from the settings), the budget read
+# before each start. Off unless the config sets tier2_screening = true. Full-text fetch for the
+# papers added from the feed follows each run (the runner's watcher runs `queue advance`).
 tier2_screening() {
-    # PLACEHOLDER (later task): budgeted agent-run screening of the day's intake.
-    log "tier 2 (screening): not implemented"
+    if ((TIER2_SCREENING == 0)); then
+        log "tier 2 (screening): off in the config"
+        return 0
+    fi
+    if ((TIER1 == 0)) || ((ACTIVE == 0)); then
+        log "tier 2 (screening): no active projects"
+        return 0
+    fi
+    local targets=() line slug cap
+    capture autopilot-screen-plan "${CLI[@]}" autopilot screen-plan
+    if ((DRY)); then
+        targets=("<active-project> <cap>")
+    elif ((STEP_RC == 2)); then
+        log "tier 2 (screening): command not installed yet; skipped"
+        return 0
+    elif ((STEP_RC != 0)); then
+        log "tier 2 (screening): plan unreadable (exit $STEP_RC); no run started"
+        FAILED=1
+        return 0
+    elif [[ -n "$CAPTURED" ]]; then
+        mapfile -t targets <<<"$CAPTURED"
+    fi
+    ((${#targets[@]})) || log "tier 2 (screening): nothing pending"
+    for line in "${targets[@]}"; do
+        read -r slug cap <<<"$line"
+        [[ -n "${slug:-}" && -n "${cap:-}" ]] || continue
+        capture autopilot-budget "${CLI[@]}" autopilot budget
+        if ((STEP_RC == 3)); then
+            log "tier 2 (screening): daily cap reached; no further runs today"
+            break
+        elif ((STEP_RC != 0)); then
+            # Fail closed: an unreadable budget never lets a run spend.
+            log "tier 2 (screening): budget unreadable (exit $STEP_RC); no further runs"
+            FAILED=1
+            break
+        fi
+        run_step "screen-$slug" "${CLI[@]}" --project "$slug" queue process --stage screen --cap "$cap" --wait
+    done
 }
 tier2_screening
 

@@ -1,3 +1,4 @@
+# ruff: noqa: E501 - the fake CLI is a shell script kept on one line per case
 """weekly.sh behaviour with a fake `factory` CLI and a fake delivery script."""
 
 import json

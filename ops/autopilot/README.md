@@ -13,7 +13,15 @@ lives here; every decision is a `factory` command.
    "no active projects" and goes to the digest.
 2. Per active project: `feed run --project SLUG --due`, `watch run --project SLUG --due` (exit 1 =
    partial; recorded, the run goes on) and `--project SLUG notices check --budget N`.
-3. Tier 2 screening: placeholder, not built yet.
+3. Tier 2 screening, only when the config sets `tier2_screening = true` (default off; turn it on
+   after a week of tier 1 has been checked, plan gate). `factory autopilot screen-plan` lists the
+   active projects with screening units pending (pass A) and each run's cap (pending units, at most
+   the configured per-project screen cap). Before each start, `factory autopilot budget`: exit 3
+   (today's spend has reached the daily cap) stops further starts; any other failure also stops
+   them and marks the run failed (fails closed). Then `--project SLUG queue process --stage screen
+   --cap N --wait`. The runner's watcher runs `queue advance` after each run, which fetches full
+   text for the papers added from the feed that screening promoted. The cap is checked between
+   runs, not inside one: a run that starts under the cap may end a little over it.
 4. `autopilot digest --record`, then a desktop notification with the top titles.
 
 A step that fails does not stop the others; the script then exits 1. If the switch cannot be

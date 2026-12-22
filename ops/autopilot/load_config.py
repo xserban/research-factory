@@ -24,6 +24,7 @@ def load(path: Path) -> dict[str, str]:
         "NOTIFY_COMMAND": str(raw.get("notify_command", "notify-send")),
         "NOTICES_BUDGET": str(int(str(raw.get("notices_budget", 50)))),
         "WEEKLY_DELIVERY": str(raw.get("weekly_delivery", "none")),
+        "TIER2_SCREENING": "1" if raw.get("tier2_screening", False) is True else "0",
         "CLI_COMMAND": str(raw.get("cli_command", "")),
     }
 
