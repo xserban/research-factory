@@ -16,7 +16,12 @@ import pytest
 
 from factory.clock import FixedClock
 from factory.config import Settings
+from factory.events.envelope import Actor
+from factory.model.decisions import DecisionItem, DecisionLevel
+from factory.services import autopilot_items as ap_items
 from factory.services import autopilot_settings as aps
+from factory.services import decisions as svc
+from factory.services import feed as feed_service
 from factory.services import site_autopilot as sa
 from factory.services.context import Project
 from factory.services.site_chrome import HUB_NAV
@@ -325,6 +330,23 @@ DRIVER = r"""<script>
       await until(function () { return /daily_cap_usd/.test($('#ap-line').textContent); }, 'refused');
       out.steps.refused = $('#ap-line').textContent; out.steps.restored = $('#ap-cap').value;
     }
+    else if (SCENARIO === 'plan') {
+      var f = $('.ap-plan');
+      out.steps.ticked_before = f.querySelectorAll('.ap-tick:checked').length;
+      f.querySelector('.ap-submit').click();
+      await until(function () { return /Tick at least/.test(f.querySelector('.ap-sel-line').textContent); }, 'needs a tick');
+      var boxes = f.querySelectorAll('.ap-tick');
+      boxes[0].click(); boxes[2].click();
+      f.querySelector('.ap-submit').click();
+      await until(function () { return /Recorded/.test(f.querySelector('.ap-sel-line').textContent); }, 'recorded');
+      out.steps.line = f.querySelector('.ap-sel-line').textContent;
+    } else if (SCENARIO === 'none') {
+      var g = $('.ap-plan');
+      g.querySelector('.ap-note').value = 'nothing this week';
+      g.querySelector('.ap-none').click();
+      await until(function () { return /Recorded/.test(g.querySelector('.ap-sel-line').textContent); }, 'recorded none');
+      out.steps.line = g.querySelector('.ap-sel-line').textContent;
+    }
     out.done = true;
   }
   function finish(err) {
@@ -411,3 +433,339 @@ def test_collect_shows_a_dropped_project_nowhere_as_active(tmp_path: Path) -> No
     html = sa.render(out, "T")
     assert "1 stored project is not eligible" in html
     assert "ineligible" not in sa.render({**out, "ineligible_stored": 0}, "T")
+
+
+# --- "This week" ---
+
+PLAN: dict[str, Any] = {
+    "decision_id": "dec_X",
+    "subject": "setting",
+    "explanation": "Upkeep <i>plan</i>.",
+    "suggested_at": "2026-12-21T07:00:00+00:00",
+    "items": [
+        {
+            "item_id": "I01",
+            "text": "Screen the <b>backlog</b>",
+            "grounds": ["evt_1"],
+            "recommended": True,
+            "status": "proposed",
+            "action": "screen-backlog",
+            "action_class": "run",
+            "targets": [],
+        },
+        {
+            "item_id": "I02",
+            "text": "Send three papers",
+            "grounds": [],
+            "recommended": False,
+            "status": "proposed",
+            "action": "feed-send",
+            "action_class": "link",
+            "targets": ["2401.00001", "2401.00002", "2401.00003"],
+        },
+        {
+            "item_id": "I03",
+            "text": "Amend the protocol",
+            "grounds": [],
+            "recommended": False,
+            "status": "proposed",
+            "action": "protocol-amend",
+            "action_class": "link",
+            "targets": [],
+        },
+    ],
+}
+
+WEEK: dict[str, Any] = {
+    "slug": "alpha",
+    "title": "Alpha",
+    "week": "2026-W52",
+    "note": {
+        "page_id": "pg_1",
+        "title": "Week <b>52</b>",
+        "week": "2026-W52",
+        "recorded_at": "2026-12-21T08:00:00+00:00",
+        "stale": False,
+        "body": "# Week 52\n\nNothing <script>x</script> new.",
+    },
+    "open_plan": PLAN,
+    "last_plan": {
+        "decision_id": "dec_Y",
+        "explanation": "",
+        "selected_at": "2026-12-14T09:00:00+00:00",
+        "note": "ok",
+        "items": [
+            {
+                "item_id": "I01",
+                "text": "Screen",
+                "action": "screen-backlog",
+                "action_class": "run",
+                "state": "finished",
+                "outcome": "complete",
+                "run_id": "run_9",
+                "detail": None,
+            },
+            {
+                "item_id": "I02",
+                "text": "Send two",
+                "action": "feed-send",
+                "action_class": "link",
+                "state": "finished",
+                "outcome": "linked",
+                "run_id": None,
+                "detail": "sent 2",
+            },
+            {
+                "item_id": "I03",
+                "text": "Amend",
+                "action": "protocol-amend",
+                "action_class": "link",
+                "state": "pending",
+                "outcome": None,
+                "run_id": None,
+                "detail": None,
+            },
+            {
+                "item_id": "I04",
+                "text": "Extract",
+                "action": "extract-new",
+                "action_class": "run",
+                "state": "pending",
+                "outcome": None,
+                "run_id": None,
+                "detail": None,
+            },
+        ],
+    },
+    "queue": [{"gate": "screening", "stage": "title_abstract", "count": 4, "command": "x"}],
+    "runs": {"count": 3, "failed": 1, "cost_usd": 1.5, "unpriced": 0},
+}
+
+
+def test_render_week_card_note_plan_queue_runs() -> None:
+    html = sa.render(_payload(week=[WEEK]), "T")
+    assert "This week: Alpha" in html and "2026-W52" in html
+    assert "Week &lt;b&gt;52&lt;/b&gt;" in html and "<script>x" not in html
+    assert "Nothing &lt;script&gt;x&lt;/script&gt; new." in html
+    assert "screening title_abstract: 4" in html
+    assert "3 runs this week, $1.50, 1 failed" in html
+    assert "Screen the &lt;b&gt;backlog&lt;/b&gt;" in html and "Upkeep &lt;i&gt;plan" in html
+
+
+def test_plan_items_are_never_preticked_and_say_what_a_tick_does() -> None:
+    html = sa.render(_payload(week=[WEEK]), "T")
+    assert (
+        html.count("class=ap-tick") == 3
+        and "checked" not in html.split("<form")[1].split("</form>")[0]
+    )
+    assert html.count("class='chip ap-rec'") == 1  # only I01 is recommended
+    assert "at the next daily run" in html
+    assert "Sends 3 papers to this project&#x27;s inbox now, as you" in html
+    assert "Nothing runs: you amend the protocol yourself" in html
+    assert "data-project='alpha' data-decision='dec_X'" in html
+    assert "None of these" in html and "Submit selection" in html
+
+
+def test_render_last_plan_states_and_links() -> None:
+    html = sa.render(_payload(week=[WEEK]), "T")
+    assert "Last selected plan" in html and "run_9" in html and "complete" in html
+    assert "sent as you: sent 2" in html
+    assert html.count("yours to do <a href='/p/alpha/ui/'>") == 1  # the pending link item
+    assert "waiting for the next daily run" in html
+
+
+def test_render_week_empty_states() -> None:
+    assert "No project is switched on" in sa.render(_payload(week=[]), "T")
+    bare = {**WEEK, "note": None, "open_plan": None, "last_plan": None, "queue": []}
+    html = sa.render(_payload(week=[bare]), "T")
+    assert (
+        "No weekly note yet" in html
+        and "No open plan" in html
+        and "ap-plan" not in html.replace("ap-plan{", "").replace(".ap-plan", "")
+    )
+    assert "Nothing waits for you" in html
+
+
+def test_collect_includes_the_week_provider(tmp_path: Path) -> None:
+    settings = Settings(root=tmp_path, user="u")
+    kw: dict[str, Any] = {
+        "settings": settings,
+        "state_dir": None,
+        "timer_path": tmp_path / "t",
+        "digest": lambda _s: None,
+    }
+    assert sa.collect(aps.AutopilotSettings(), [], {}, **kw)["week"] == []
+    assert sa.collect(aps.AutopilotSettings(), [], {}, week=lambda: [WEEK], **kw)["week"] == [WEEK]
+
+
+def test_script_posts_the_selection_with_the_token() -> None:
+    assert (
+        "postTo('/api/autopilot/select'" in sa._JS and "decision_id:form.dataset.decision" in sa._JS
+    )
+
+
+# --- select, served ---
+
+
+def _agent() -> Actor:
+    return Actor(
+        kind="agent",
+        id="screener-a",
+        user="obd",
+        session=SESSION,
+        model="claude-opus-5-5",
+        skill="rf-living@1a2b3c4d",
+    )
+
+
+def _plan_in(project: Project) -> str:
+    return svc.suggest(
+        project,
+        _agent(),
+        DecisionLevel.MAINTENANCE,
+        "setting",
+        "Weekly upkeep.",
+        (
+            DecisionItem(item_id="I01", text="Screen", action="screen-backlog"),
+            DecisionItem(item_id="I02", text="Send", action="feed-send", targets=("2401.00001",)),
+            DecisionItem(item_id="I03", text="Amend", action="protocol-amend"),
+        ),
+    )
+
+
+@pytest.fixture
+def week_served(
+    served: tuple[int, Settings],
+    six: tuple[Settings, Project, Project],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[int, Settings, Project, str, str]:
+    port, settings = served
+    token = _hub_token(port, "/autopilot/")
+    assert (
+        _req(
+            port,
+            "POST",
+            "/api/autopilot/configure",
+            {"enabled": True, "projects": ["alpha"]},
+            token,
+        )[0]
+        == 200
+    )
+    monkeypatch.setattr(feed_service, "send", lambda *a, **k: "itm_1")
+    alpha = six[1]
+    return port, settings, alpha, _plan_in(alpha), token
+
+
+def test_page_shows_the_open_plan_of_an_active_project(
+    week_served: tuple[int, Settings, Project, str, str],
+) -> None:
+    port, _, _, did, _ = week_served
+    body = _req(port, "GET", "/autopilot/")[1]
+    assert f"data-decision='{did}'" in body and "This week: " in body
+    assert "data-project='beta'" not in body.split("ap-week")[-1]  # beta is not active
+
+
+def test_select_records_the_selection_sends_and_closes(
+    week_served: tuple[int, Settings, Project, str, str],
+) -> None:
+    port, _, alpha, did, token = week_served
+    status, text = _req(
+        port,
+        "POST",
+        "/api/autopilot/select",
+        {"project": "alpha", "decision_id": did, "selected": ["I01", "I02"]},
+        token,
+    )
+    assert status == 200, text
+    got = json.loads(text)
+    assert got["ok"] is True and got["sends"][0]["sent"] == ["2401.00001"]
+    assert ap_items.item_state(alpha, did, "I02").outcome == "linked"
+    assert ap_items.item_state(alpha, did, "I01").status == "pending"
+    assert (
+        _req(
+            port,
+            "POST",
+            "/api/autopilot/select",
+            {"project": "alpha", "decision_id": did, "selected": ["I03"]},
+            token,
+        )[0]
+        == 400
+    )
+
+
+def test_select_refusals_write_nothing(
+    week_served: tuple[int, Settings, Project, str, str],
+) -> None:
+    port, _, alpha, did, token = week_served
+    before = alpha.index.last_event_id()
+    url = "/api/autopilot/select"
+    good = {"project": "alpha", "decision_id": did, "selected": ["I01"]}
+    assert (
+        _req(port, "POST", url, good)[0] == 403 and _req(port, "POST", url, good, "wrong")[0] == 403
+    )
+    for body, field in [
+        ({**good, "project": "beta"}, "project"),  # inactive
+        ({**good, "project": "nosuch"}, "project"),
+        ({**good, "decision_id": "dec_nope"}, "decision_id"),
+        ({**good, "selected": ["I99"]}, "selected.0"),
+        ({**good, "selected": []}, "note"),
+        ({**good, "selected": "I01"}, "selected"),
+        ({"project": "alpha"}, "decision_id"),
+        ({**good, "extra": 1}, "extra"),
+    ]:
+        status, text = _req(port, "POST", url, body, token)
+        assert status == 400, (body, text)
+        assert any(i["field"] == field for i in json.loads(text)["issues"]), (body, text)
+    alpha.index.sync()
+    assert alpha.index.last_event_id() == before
+
+
+def test_select_without_the_factory_environment_is_503(
+    six: tuple[Settings, Project, Project],  # noqa: F811
+    clock: FixedClock,
+) -> None:
+    httpd, port = _serve(six[0], clock, env=False)
+    try:
+        token = _hub_token(port, "/autopilot/")
+        assert (
+            _req(
+                port,
+                "POST",
+                "/api/autopilot/select",
+                {"project": "alpha", "decision_id": "d", "selected": []},
+                token,
+            )[0]
+            == 503
+        )
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+@browser
+@pytest.mark.browser
+def test_click_tick_and_submit_records_the_selection(
+    week_served: tuple[int, Settings, Project, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fp, "DRIVER", DRIVER)
+    port, _, alpha, did, _ = week_served
+    result = fp._drive(port, "/autopilot/", "plan")
+    assert result["done"] and not result["errors"], result
+    assert result["steps"]["ticked_before"] == 0  # nothing is pre-ticked
+    pending = [s.item_id for s in ap_items.pending_items(alpha)]
+    assert pending == ["I01", "I03"]
+    assert ap_items.item_state(alpha, did, "I02").status == "pending"  # I02 was not ticked
+
+
+@browser
+@pytest.mark.browser
+def test_click_none_of_these_with_a_note(
+    week_served: tuple[int, Settings, Project, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fp, "DRIVER", DRIVER)
+    port, _, alpha, did, _ = week_served
+    result = fp._drive(port, "/autopilot/", "none")
+    assert result["done"] and not result["errors"], result
+    assert (
+        ap_items.pending_items(alpha) == [] and svc.view_decision(alpha, did).selection is not None
+    )

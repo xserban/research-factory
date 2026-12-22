@@ -26,6 +26,7 @@ from factory.config import Settings
 from factory.services import autopilot
 from factory.services.autopilot_settings import AutopilotSettings
 from factory.services.site_kit_page import kit_page
+from factory.services.site_synthesis import markdown_to_html
 
 TIMER_NAME: Final = "rf-autopilot-daily.timer"
 FIELDS: Final = ("enabled", "projects", "daily_cap_usd", "screen_cap_per_project")
@@ -69,6 +70,7 @@ def collect(
     state_dir: Path | None,
     timer_path: Path,
     digest: Callable[[Settings], dict[str, Any] | None] = latest_digest,
+    week: Callable[[], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """The page's data, JSON-shaped: the setting, one row per eligible project, the timer and
     heartbeat state and the digest. A stored project outside `eligible` is never shown as active;
@@ -88,6 +90,7 @@ def collect(
         "timers": {"installed": timer_path.is_file(), "path": str(timer_path)},
         "heartbeat": _heartbeat(state_dir),
         "digest": digest(settings),
+        "week": [] if week is None else week(),
     }
 
 
@@ -287,6 +290,169 @@ def _digest_card(d: Mapping[str, Any] | None) -> str:
     return "".join(out) + "</section>"
 
 
+def consequence(item: Mapping[str, Any]) -> str:
+    """What ticking an item does, in plain words (the tick lists say what a tick causes)."""
+    action = str(item.get("action") or "")
+    n = len(item.get("targets") or [])
+    if action == "screen-backlog":
+        return "Runs agent screening on the backlog at the next daily run, within the caps."
+    if action == "extract-new":
+        return "Runs extraction on the newly included works at the next daily run."
+    if action == "references-new":
+        return "Reads the references of new works at the next daily run. No model is called."
+    if action == "watch-full-replay":
+        return "Replays the full watch search at the next daily run. No model is called."
+    if action.startswith("mine:"):
+        return f"Runs the miner {action[5:]} at the next daily run, within the caps."
+    if action == "feed-send":
+        noun = "paper" if n == 1 else "papers"
+        return f"Sends {n} {noun} to this project's inbox now, as you. Nothing else runs."
+    if action == "snowball-round":
+        return (
+            "Records that you want a snowball round. Nothing runs: you select the round yourself."
+        )
+    if action == "protocol-amend":
+        return "Records that you want an amendment. Nothing runs: you amend the protocol yourself."
+    if action == "notice-assess":
+        return "Records that you want a notice assessed. Nothing runs: you assess it yourself."
+    return "Records your choice."
+
+
+_STATE_WORDS: Final = {
+    "pending": "waiting for the next daily run",
+    "started": "running",
+    "finished": "finished",
+}
+
+
+def _item_state_text(i: Mapping[str, Any], slug: str) -> str:
+    if i.get("state") == "finished" and i.get("outcome") == "linked":
+        if i.get("action") == "feed-send":
+            return "sent as you" + (f": {_e(i['detail'])}" if i.get("detail") else "")
+        return f"yours to do <a href='/p/{_e(slug)}/ui/'>open the project hub</a>"
+    if i.get("state") == "finished":
+        return _e(i.get("outcome") or "finished") + (
+            f" <span class='mono meta'>{_e(i['run_id'])}</span>" if i.get("run_id") else ""
+        )
+    if i.get("action_class") == "link":
+        return f"yours to do <a href='/p/{_e(slug)}/ui/'>open the project hub</a>"
+    return _e(_STATE_WORDS.get(str(i.get("state")), i.get("state")))
+
+
+def _plan_form(slug: str, plan: Mapping[str, Any]) -> str:
+    rows = []
+    for i in plan["items"]:
+        rec = (
+            " <span class='chip ap-rec'>recommended"
+            + _info("The agent's suggestion. It is never ticked for you.")
+            + "</span>"
+            if i["recommended"]
+            else ""
+        )
+        grounds = "".join(f"<span class='mono meta'>{_e(g)}</span> " for g in i["grounds"])
+        targets = (
+            "<div class='meta mono'>" + ", ".join(_e(t) for t in i["targets"]) + "</div>"
+            if i["targets"]
+            else ""
+        )
+        rows.append(
+            f"<li class=ap-item><label><input type=checkbox class=ap-tick value='{_e(i['item_id'])}'> "
+            f"<span class=ap-itext>{_e(i['text'])}</span>{rec}</label>"
+            f"<div class='meta ap-cons'>{_e(consequence(i))}</div>{targets}"
+            + (f"<div class=ap-grounds>Grounds: {grounds}</div>" if grounds else "")
+            + "</li>"
+        )
+    return (
+        f"<form class=ap-plan data-project='{_e(slug)}' data-decision='{_e(plan['decision_id'])}'>"
+        f"<p class=meta>{_e(plan.get('explanation') or '')}</p>"
+        f"<ul class=ap-items>{''.join(rows)}</ul>"
+        "<label class=ap-notel>Note (needed when you tick nothing)"
+        "<input type=text class=ap-note maxlength=500></label>"
+        "<div class=ap-actions><button type=button class='ap-submit ap-btn'>Submit selection</button>"
+        "<button type=button class='ap-none ap-btn'>None of these</button></div>"
+        "<p class='meta ap-sel-line' role=status></p></form>"
+    )
+
+
+def _last_plan(slug: str, last: Mapping[str, Any]) -> str:
+    rows = "".join(
+        f"<tr><td>{_e(i['text'])}</td><td>{_item_state_text(i, slug)}</td></tr>"
+        for i in last["items"]
+    )
+    when = f" on {_fmt_time(last['selected_at'])}" if last.get("selected_at") else ""
+    note = f" Note: {_e(last['note'])}" if last.get("note") else ""
+    table = (
+        f"<table class='t ap-states'><tbody>{rows}</tbody></table>"
+        if rows
+        else "<p class=meta>You ticked nothing.</p>"
+    )
+    return f"<h3>Last selected plan</h3><p class=meta>Selected{when}.{note}</p>{table}"
+
+
+def _queue_line(queue: Sequence[Mapping[str, Any]]) -> str:
+    if not queue:
+        return "<p class=meta>Nothing waits for you in the human queue.</p>"
+    chips = "".join(
+        f"<span class=chip>{_e(q['gate'])}{' ' + _e(q['stage']) if q.get('stage') else ''}: {_e(q['count'])}</span> "
+        for q in queue
+    )
+    return f"<p class=ap-row><b>Waiting for you</b> {chips}</p>"
+
+
+def _week_card(w: Mapping[str, Any]) -> str:
+    slug = str(w["slug"])
+    note = w.get("note")
+    if note:
+        stale = " <span class=meta>(a later digest exists)</span>" if note.get("stale") else ""
+        note_html = (
+            f"<h3>Weekly note: {_e(note['title'])}</h3>"
+            f"<p class=meta>{_e(note['week'])}, recorded {_fmt_time(note['recorded_at'])}{stale}</p>"
+            f"<div class=ap-note-body>{markdown_to_html(str(note['body']), {})}</div>"
+        )
+    else:
+        note_html = "<h3>Weekly note</h3><p class=meta>No weekly note yet.</p>"
+    plan = w.get("open_plan")
+    plan_html = (
+        "<h3>Update plan"
+        + _info(
+            "Tick what should happen. Nothing is ticked for you. Items that run work start at the next daily run, within the caps; items marked as yours only record your wish."
+        )
+        + "</h3>"
+        + (
+            _plan_form(slug, plan)
+            if plan
+            else "<p class=meta>No open plan. The agent writes one on Monday.</p>"
+        )
+    )
+    last = w.get("last_plan")
+    runs = w["runs"]
+    cost = (
+        f"{runs['count']} runs this week, ${float(runs['cost_usd']):.2f}"
+        + (f", {_e(runs['unpriced'])} unpriced" if runs["unpriced"] else "")
+        + (f", {_e(runs['failed'])} failed" if runs["failed"] else "")
+    )
+    return (
+        f"<section class='card ap-card ap-wide ap-week' data-project='{_e(slug)}' "
+        f"aria-labelledby='ap-w-{_e(slug)}'><h2 id='ap-w-{_e(slug)}'>This week: {_e(w.get('title') or slug)}"
+        f" <span class='mono meta'>{_e(w['week'])}</span></h2>"
+        + _queue_line(w.get("queue", []))
+        + f"<p class=ap-row><b>Runs and cost</b> <span class=meta>{cost}</span></p>"
+        + note_html
+        + plan_html
+        + (_last_plan(slug, last) if last else "")
+        + "</section>"
+    )
+
+
+def _week_section(weeks: Sequence[Mapping[str, Any]]) -> str:
+    if not weeks:
+        return (
+            "<section class='card ap-card ap-wide'><h2>This week</h2>"
+            "<p class=meta>No project is switched on, so there is no weekly note or plan.</p></section>"
+        )
+    return "".join(_week_card(w) for w in weeks)
+
+
 _CSS: Final = """
 .ap-grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:var(--gap);align-items:start}
 .ap-wide{grid-column:1/-1}
@@ -310,6 +476,19 @@ _CSS: Final = """
 .ap-exit[data-ok=false]{background:var(--acc-soft);color:var(--fg);box-shadow:inset 0 0 0 1px var(--acc)}
 .ap-warn{margin:0 0 10px;font-size:var(--t-s);color:var(--fg);background:var(--acc-soft);padding:6px 10px;border-radius:var(--r-s);display:inline-block}
 .ap-top{margin:0 0 14px;padding-left:20px;display:flex;flex-direction:column;gap:6px}
+.ap-items{list-style:none;margin:0 0 12px;padding:0;display:flex;flex-direction:column;gap:10px}
+.ap-item{padding:8px 0;border-bottom:1px solid var(--hair)}
+.ap-item label{display:flex;gap:10px;align-items:baseline;cursor:pointer}
+.ap-cons{margin:4px 0 0 26px}
+.ap-grounds{margin:2px 0 0 26px;font-size:var(--t-s);color:var(--mut)}
+.ap-rec{background:var(--acc-soft);color:var(--fg)}
+.ap-note-body{max-width:80ch}
+.ap-notel{display:flex;flex-direction:column;gap:6px;font-size:var(--t-s);color:var(--mut);margin-bottom:10px}
+.ap-note{font:400 var(--t-s) var(--f-ui);height:34px;padding:0 10px;border-radius:var(--r-s);border:1px solid var(--line);background:var(--raised);color:var(--fg);max-width:520px}
+.ap-actions{display:flex;gap:10px}
+.ap-btn{font:600 var(--t-s) var(--f-ui);height:34px;padding:0 14px;border-radius:var(--r-s);border:1px solid var(--line);background:var(--raised);color:var(--fg);cursor:pointer}
+.ap-submit{background:var(--acc);color:var(--bg);border-color:var(--acc)}
+.ap-btn[disabled]{opacity:.5;cursor:progress}
 """
 
 _JS: Final = r"""(function(){
@@ -325,11 +504,12 @@ document.addEventListener('mouseover',function(e){var t=e.target.closest&&e.targ
 document.addEventListener('mouseout',function(e){if(e.target.closest&&e.target.closest('.info'))pop.style.display='none';});
 document.addEventListener('focusin',function(e){var t=e.target.closest&&e.target.closest('.info');if(t)showPop(t);});
 function issues(r){return ((r&&r.issues)||[]).map(function(i){return i.field+': '+i.reason;}).join('; ')||'refused';}
-function post(body){
- return fetch('/api/autopilot/configure',{method:'POST',headers:{'Content-Type':'application/json','X-Factory-Token':TOKEN},body:JSON.stringify(body)})
+function postTo(url,body){
+ return fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Factory-Token':TOKEN},body:JSON.stringify(body)})
  .then(function(r){return r.json().catch(function(){return {ok:false,issues:[{field:'response',reason:'status '+r.status}]};});})
  .catch(function(e){return {ok:false,issues:[{field:'request',reason:String(e)}]};});
 }
+function post(body){return postTo('/api/autopilot/configure',body);}
 function setSw(el,on){el.setAttribute('aria-checked',on?'true':'false');}
 function apply(s){
  setSw(master,s.enabled);
@@ -353,6 +533,28 @@ projSw().forEach(function(b){b.addEventListener('click',function(){
 });});
 cap.addEventListener('change',function(){send({daily_cap_usd:parseFloat(cap.value)},[cap]);});
 screen.addEventListener('change',function(){send({screen_cap_per_project:parseInt(screen.value,10)},[screen]);});
+function planSend(form,ids,none){
+ var line=form.querySelector('.ap-sel-line'),note=form.querySelector('.ap-note').value.trim();
+ if(!ids.length&&!note){line.textContent='Tick at least one item, or write a note and choose "None of these".';return;}
+ var btns=Array.prototype.slice.call(form.querySelectorAll('button'));btns.forEach(function(b){b.disabled=true;});
+ postTo('/api/autopilot/select',{project:form.dataset.project,decision_id:form.dataset.decision,selected:ids,note:note}).then(function(r){
+  if(r&&r.ok){
+   var sent=(r.sends||[]).reduce(function(n,s){return n+s.sent.length;},0),refused=(r.sends||[]).reduce(function(n,s){return n+Object.keys(s.refused).length;},0);
+   line.textContent='Recorded: '+ids.length+' selected'+(sent||refused?', '+sent+' sent, '+refused+' not sent':'')+'. Reload the page to see the state of each item.';
+   form.dataset.done='true';
+  }else{btns.forEach(function(b){b.disabled=false;});line.textContent='Not saved - '+issues(r);}
+ });
+}
+Array.prototype.slice.call(document.querySelectorAll('.ap-plan')).forEach(function(form){
+ form.querySelector('.ap-submit').addEventListener('click',function(){
+  var ids=Array.prototype.slice.call(form.querySelectorAll('.ap-tick')).filter(function(c){return c.checked;}).map(function(c){return c.value;});
+  planSend(form,ids,false);
+ });
+ form.querySelector('.ap-none').addEventListener('click',function(){
+  Array.prototype.slice.call(form.querySelectorAll('.ap-tick')).forEach(function(c){c.checked=false;});
+  planSend(form,[],true);
+ });
+});
 })();
 """
 
@@ -362,7 +564,7 @@ def render(p: Mapping[str, Any], hub_token: str) -> str:
     body = (
         "<header class=mh-head><h1>Autopilot</h1><p>Runs the factory's daily routine for the "
         "projects you switch on. Off, every run does nothing.</p></header>"
-        f"<div class=ap-grid>{_controls_card(p)}{_state_card(p)}{_digest_card(p['digest'])}</div>"
+        f"<div class=ap-grid>{_controls_card(p)}{_state_card(p)}{_digest_card(p['digest'])}{_week_section(p.get('week', []))}</div>"
     )
     return kit_page(
         "Autopilot",
