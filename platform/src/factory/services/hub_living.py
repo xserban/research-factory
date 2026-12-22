@@ -173,6 +173,7 @@ FAMILY_OF_PREFIX: dict[str, str] = {
     "user": OTHER,
     "briefing": OTHER,
     "budget": OTHER,
+    "autopilot": OTHER,
     "card": OTHER,
     "chat": OTHER,
     "check": OTHER,
