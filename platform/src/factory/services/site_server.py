@@ -27,6 +27,8 @@ Invariants:
   body fields; trains the factory feed's general ranker and ranks the pool, `cli:feed train`;
   the thresholds, the missing `ranker` extra or weights answer 400 with the reason; decision
   169) and
+  `POST /api/autopilot/select` (`project` (active), `decision_id`, `selected`, optional `note`:
+  the local human selects a maintenance plan and its `feed-send` items are sent; slice 10) and
   `POST /api/inbox/add` (`project`, `value`, optional `note`: captures one link as an inbox item
   as the local human, `cli:inbox add`; an identifier already in the inbox answers `duplicate`
   and writes nothing). A project page uses `POST /p/<slug>/api/inbox/add` (`value`, optional
@@ -105,9 +107,8 @@ from factory.model.feed import FeedNote, FeedReaction
 from factory.model.screening import Channel
 from factory.services import activity as activity_service
 from factory.services import autopilot_settings as aps
-from factory.services import dashboard as dashboard_service
-from factory.services import export_works as export_works_service
 from factory.services import (
+    autopilot_week,
     factory_feed,
     factory_feed_actions,
     hub_chat,
@@ -129,6 +130,8 @@ from factory.services import (
     work_layers,
     work_queue,
 )
+from factory.services import dashboard as dashboard_service
+from factory.services import export_works as export_works_service
 from factory.services import feed as feed_service
 from factory.services import inbox as inbox_service
 from factory.services import pipeline as pipeline_service
@@ -2436,8 +2439,46 @@ class MainHub:
             settings=env.settings,
             state_dir=site_autopilot.state_dir(),
             timer_path=site_autopilot.timer_path(),
+            week=lambda: autopilot_week.week_data(
+                env.settings,
+                aps.active_projects(
+                    aps.current(env.settings, clock=env.clock), env.settings, clock=env.clock
+                ),
+                titles,
+                clock=env.clock,
+            ),
         )
         return site_autopilot.render(data, self.hub_token())
+
+    def autopilot_select(self, body: dict[str, Any]) -> tuple[int, dict[str, object]]:
+        """`POST /api/autopilot/select` on the main hub: the researcher's selection of an active
+        project's maintenance plan, recorded as `decision.selected` by the local human; each
+        selected `feed-send` item is sent as that human (`autopilot_week.select_plan`). Needs the
+        rows of `cli:decide select` and `cli:feed send`. Invalid input writes nothing (400)."""
+        env = self._factory_feed
+        if env is None:
+            return 503, _issues(ValidationIssue("autopilot", "the factory scope is off"))
+        slug, decision_id, selected, note, bad = autopilot_week.parse_select_body(body)
+        if bad:
+            return 400, _issues(*bad)
+        current = aps.current(env.settings, clock=env.clock)
+        if slug not in aps.active_projects(current, env.settings, clock=env.clock):
+            return 400, _issues(ValidationIssue("project", "not an active autopilot project"))
+        found = self.slot(slug)
+        if found is None:
+            return 400, _issues(ValidationIssue("project", "unknown project"))
+        project = found.project
+        try:
+            actor = project.human_actor()
+            authorize_command(project, project.principal, "cli:decide select")
+            authorize_command(project, project.principal, "cli:feed send")
+            with found.write_lock:
+                result = autopilot_week.select_plan(project, actor, decision_id, selected, note)
+        except FactoryValidationError as exc:
+            return 400, _issues(*exc.issues)
+        except FactoryError as exc:
+            return 403, _issues(ValidationIssue("permission", str(exc)))
+        return 200, {"ok": True, **result}
 
     def autopilot_configure(self, body: dict[str, Any]) -> tuple[int, dict[str, object]]:
         """`POST /api/autopilot/configure` on the main hub: the switches and caps, recorded as an
@@ -2466,6 +2507,7 @@ class MainHub:
             "/api/feed/run": lambda _body: self.start_feed_run(refetch=False),
             "/api/feed/refetch": lambda _body: self.start_feed_run(refetch=True),
             "/api/autopilot/configure": self.autopilot_configure,
+            "/api/autopilot/select": self.autopilot_select,
             "/api/projects/create": self.create_project,
             "/api/inbox/add": self.inbox_add,
         }
