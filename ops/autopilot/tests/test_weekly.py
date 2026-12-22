@@ -152,3 +152,37 @@ def test_install_dry_run_prints_both_units(tmp_path: Path) -> None:
     assert "OnCalendar=Mon *-*-* 07:30" in result.stdout
     assert result.stdout.count("Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus") == 2
     assert not (home / ".config").exists()
+
+
+def test_waits_for_the_daily_lock_then_runs(world: dict[str, object]) -> None:
+    state: Path = world["state"]  # type: ignore[assignment]
+    state.mkdir(parents=True)
+    holder = subprocess.Popen(["flock", str(state / "run.lock"), "sleep", "2"])
+    try:
+        import time
+
+        time.sleep(0.3)
+        result = run(world, AUTOPILOT_LOCK_WAIT="20")
+        assert result.returncode == 0, result.stderr
+        assert any(c.startswith("autopilot weekly") for c in calls(world))
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def test_lock_wait_timeout_fails_visibly(world: dict[str, object]) -> None:
+    state: Path = world["state"]  # type: ignore[assignment]
+    state.mkdir(parents=True)
+    holder = subprocess.Popen(["flock", str(state / "run.lock"), "sleep", "30"])
+    try:
+        import time
+
+        time.sleep(0.3)
+        result = run(world, AUTOPILOT_LOCK_WAIT="1")
+        assert result.returncode == 1
+        assert calls(world) == []
+        beat = json.loads((state / "heartbeat-weekly.json").read_text())
+        assert beat["failed"] is True
+    finally:
+        holder.kill()
+        holder.wait()

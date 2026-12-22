@@ -59,7 +59,9 @@ def test_budget_sums_todays_runs_and_lists_the_unpriced(
     b = ap.budget(settings, clock=clock)
     assert b.cap_usd == 5.0
     assert b.spent_usd == pytest.approx(0.5)
-    assert b.remaining_usd == pytest.approx(4.5)
+    # the run that reports no cost is counted at the conservative estimate, not as free
+    assert b.unpriced_estimate_usd == pytest.approx(ap.UNPRICED_RUN_ESTIMATE_USD)
+    assert b.remaining_usd == pytest.approx(4.5 - ap.UNPRICED_RUN_ESTIMATE_USD)
     assert b.exhausted is False
     assert b.unpriced_runs == (f"demo/{RUN_B}",)
     assert b.day == clock.now().date().isoformat()
@@ -78,9 +80,20 @@ def test_budget_is_exhausted_when_the_cap_is_reached_exactly(
     settings: Settings, project: Project, clock: FixedClock
 ) -> None:
     aps.configure(settings, _human(), clock=clock, daily_cap_usd=0.5)
-    _priced_and_unpriced(project)
+    _start(project, RUN_A, "screen", {"screen": 10})
+    _finish(project, RUN_A, {"screen": 6}, project.blobs.put(_log_bytes(_synthetic_log())))
     b = ap.budget(settings, clock=clock)
     assert b.remaining_usd == 0.0 and b.exhausted is True
+
+
+def test_unpriced_runs_alone_can_exhaust_the_budget(
+    settings: Settings, project: Project, clock: FixedClock
+) -> None:
+    aps.configure(settings, _human(), clock=clock, daily_cap_usd=ap.UNPRICED_RUN_ESTIMATE_USD)
+    _start(project, RUN_B, "screen", {"screen": 6})
+    _finish(project, RUN_B, {"screen": 6}, project.blobs.put(b""), outcome="failed")
+    b = ap.budget(settings, clock=clock)
+    assert b.spent_usd == 0.0 and b.exhausted is True
 
 
 def test_cli_budget_exit_codes_and_json(
@@ -98,6 +111,7 @@ def test_cli_budget_exit_codes_and_json(
         "remaining_usd",
         "exhausted",
         "unpriced_runs",
+        "unpriced_estimate_usd",
     }
     # the CLI reads the system clock, the fixture runs carry the fixed one: give it the spent day
     aps.configure(settings, _human(), clock=clock, daily_cap_usd=0.25)

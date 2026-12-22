@@ -84,10 +84,17 @@ class DigestCost(StrictModel):
     unpriced_runs: int
 
 
+UNPRICED_RUN_ESTIMATE_USD: Final = 1.0
+"""What a run that reports no cost counts against the daily cap: a conservative guess, above what
+one capped screening run has cost so far, so a run of crashing sessions cannot spend unseen."""
+
+
 class AutopilotBudget(StrictModel):
     """Today's agent spend against the daily cap (spec 5.2). `remaining_usd` is never negative;
     `exhausted` holds when it is 0. `unpriced_runs` names (`slug/run_id`) the runs of the day whose
-    log reports no cost: they count as 0."""
+    log reports no cost (a run killed before its result line): each counts against the cap at
+    `UNPRICED_RUN_ESTIMATE_USD`, summed in `unpriced_estimate_usd`, never as free. `spent_usd` is
+    the reported cost only."""
 
     day: str
     cap_usd: float
@@ -95,6 +102,7 @@ class AutopilotBudget(StrictModel):
     remaining_usd: float
     exhausted: bool
     unpriced_runs: tuple[str, ...]
+    unpriced_estimate_usd: float
 
 
 class ScreenTarget(StrictModel):
