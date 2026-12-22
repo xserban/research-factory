@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import date, datetime
+import re
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Final
 
@@ -27,9 +28,13 @@ from sqlalchemy import select, text
 
 from factory.clock import Clock, SystemClock, format_ts
 from factory.config import Settings
+from factory.errors import FactoryValidationError, ValidationIssue
 from factory.events.envelope import Actor
 from factory.model.autopilot import (
     DIGEST_TOP,
+    UNPRICED_RUN_ESTIMATE_USD,
+    WEEKLY_TOP,
+    AutopilotBudget,
     AutopilotDigestRecorded,
     AutopilotStatus,
     DailyDigest,
@@ -37,16 +42,19 @@ from factory.model.autopilot import (
     DigestPaper,
     DigestProject,
     ProjectActivity,
+    ScreenTarget,
+    WeeklySummary,
 )
-from factory.services import autopilot_settings
+from factory.services import autopilot_settings, runner
 from factory.services import factory_feed as ff
 from factory.services.context import Project, open_project
 from factory.services.factory_feed_actions import ranker_status
 from factory.services.factory_scope import factory_scope_exists, open_factory_scope
 from factory.services.feed_events import feed_events
+from factory.services.fulltext import FetchSummary, fetch_fulltext
 from factory.services.human_queue import human_queue
 from factory.services.prisma_update import update_work_ids
-from factory.services.run_costs import all_run_costs
+from factory.services.run_costs import RunCost, all_run_costs
 
 _READ_SESSION = "0" * 26  # a read opens the scopes but never mints an event
 LAST: Final = "last"
@@ -142,22 +150,66 @@ def _project_row(slug: str, project: Project, since: str | None, cutoff: str) ->
     )
 
 
-def _spend(settings: Settings, day: date, clock: Clock) -> tuple[float, int]:
-    """`(spent, unpriced)`: cost of the runs started on local `day` in every eligible project, and
-    how many of them report none. Every eligible project counts, active or not: a run of a
-    project switched off today still spent money against today's cap."""
-    spent = 0.0
-    unpriced = 0
+def _day_runs(
+    settings: Settings, day: date | frozenset[date], clock: Clock
+) -> list[tuple[str, RunCost]]:
+    """`(slug, run)` for the runs started on local `day` (or any of the days) in every eligible
+    project, each log read once. Every eligible
+    project counts, active or not: a run of a project switched off today still spent money
+    against today's cap."""
+    days = day if isinstance(day, frozenset) else frozenset({day})
+    found: list[tuple[str, RunCost]] = []
     for slug in autopilot_settings.eligible_projects(settings, clock=clock):
         for run in all_run_costs(_open(settings, slug, clock)):
-            started = datetime.fromisoformat(run.started_at)
-            if _local_day(started) != day:
-                continue
-            if run.cost_usd is None:
-                unpriced += 1
-            else:
-                spent += run.cost_usd
-    return round(spent, 6), unpriced
+            started = _local_day(datetime.fromisoformat(run.started_at))
+            if started in days:
+                found.append((slug, run))
+    return found
+
+
+def _spend(settings: Settings, day: date, clock: Clock) -> tuple[float, int]:
+    """`(spent, unpriced)`: cost of the runs started on local `day` in every eligible project, and
+    how many of them report none."""
+    runs = [run for _, run in _day_runs(settings, day, clock)]
+    spent = sum(run.cost_usd for run in runs if run.cost_usd is not None)
+    return round(spent, 6), sum(1 for run in runs if run.cost_usd is None)
+
+
+def budget(settings: Settings, *, clock: Clock | None = None) -> AutopilotBudget:
+    """Today's spend (local day) against the daily cap of the latest `autopilot.configured`.
+    Reads only."""
+    clock = clock or SystemClock()
+    day = _local_day(clock.now())
+    runs = _day_runs(settings, day, clock)
+    spent = round(sum(r.cost_usd for _, r in runs if r.cost_usd is not None), 6)
+    cap = autopilot_settings.current(settings, clock=clock).daily_cap_usd
+    unpriced = tuple(f"{slug}/{r.run_id}" for slug, r in runs if r.cost_usd is None)
+    estimate = round(len(unpriced) * UNPRICED_RUN_ESTIMATE_USD, 6)
+    remaining = max(0.0, round(cap - spent - estimate, 6))
+    return AutopilotBudget(
+        day=day.isoformat(),
+        cap_usd=cap,
+        spent_usd=spent,
+        remaining_usd=remaining,
+        exhausted=remaining <= 0.0,
+        unpriced_runs=unpriced,
+        unpriced_estimate_usd=estimate,
+    )
+
+
+def screen_plan(settings: Settings, *, clock: Clock | None = None) -> tuple[ScreenTarget, ...]:
+    """The active projects with screening units pending (pass A, title-abstract and full text),
+    sorted by slug, each with the cap of its next `screen` run. Reads only; checks no budget
+    (the caller checks `budget` before each run)."""
+    clock = clock or SystemClock()
+    setting = autopilot_settings.current(settings, clock=clock)
+    targets: list[ScreenTarget] = []
+    for slug in autopilot_settings.active_projects(setting, settings, clock=clock):
+        pending = sum(runner.pending_units(_open(settings, slug, clock), "screen").values())
+        if pending > 0:
+            cap = min(pending, setting.screen_cap_per_project)
+            targets.append(ScreenTarget(slug=slug, pending=pending, cap=cap))
+    return tuple(targets)
 
 
 def _first_fetched(settings: Settings, clock: Clock, slugs: tuple[str, ...]) -> dict[str, datetime]:
@@ -288,7 +340,15 @@ def render_markdown(d: DailyDigest) -> str:
 def record_digest(settings: Settings, *, clock: Clock, session: str = _READ_SESSION) -> str:
     """Build the digest (since the previous record) and record it; return the event id. Each call
     records one; the next call's `since` is this cutoff."""
-    digest = daily_digest(settings, clock=clock)
+    return record_built_digest(
+        settings, daily_digest(settings, clock=clock), clock=clock, session=session
+    )
+
+
+def record_built_digest(
+    settings: Settings, digest: DailyDigest, *, clock: Clock, session: str = _READ_SESSION
+) -> str:
+    """Record an already built digest (blob and event); return the event id."""
     scope = open_factory_scope(settings, session=session, clock=clock)
     blob = scope.blobs.put_json(digest.model_dump(mode="json"))
     rows = digest.projects
@@ -399,4 +459,163 @@ def status(
         heartbeat=_heartbeat(state_dir),
         timers_installed=(timer_path or DAILY_TIMER).exists(),
         activity=tuple(activity),
+    )
+
+
+_WEEK_RE: Final = re.compile(r"^(\d{4})-W(\d{2})$")
+
+
+def _week_start(week: str | None, today: date) -> date:
+    """Monday of the ISO `week`; default the week that ended before this week's Monday."""
+    if week is None:
+        return today - timedelta(days=today.weekday() + 7)
+    found = _WEEK_RE.match(week)
+    if found is not None:
+        try:
+            return date.fromisocalendar(int(found.group(1)), int(found.group(2)), 1)
+        except ValueError:
+            pass
+    raise FactoryValidationError([ValidationIssue("week", "must be an ISO week, YYYY-Www")])
+
+
+def _digests(settings: Settings, clock: Clock) -> list[DailyDigest]:
+    """Every recorded digest, oldest first; unreadable blobs are skipped."""
+    if not factory_scope_exists(settings):
+        return []
+    scope = open_factory_scope(settings, session=_READ_SESSION, clock=clock)
+    table = scope.tables["digests"]
+    rows = scope.read(
+        lambda conn: conn.execute(select(table.c.blob).order_by(table.c.event_id.asc())).all()
+    )
+    found: list[DailyDigest] = []
+    for (blob,) in rows:
+        try:
+            found.append(DailyDigest.model_validate(scope.blobs.get_json(str(blob))))
+        except (OSError, ValueError):
+            continue
+    return found
+
+
+def weekly_summary(settings: Settings, *, clock: Clock, week: str | None = None) -> WeeklySummary:
+    """The ISO `week` (local time; default the last one ended) rolled up from the recorded daily
+    digests that describe its days. A digest describes the local day before its cutoff: the
+    morning digest reports what came in since the previous morning, so the week Monday..Sunday is
+    read from the digests cut Tuesday..the next Monday. Papers are deduplicated by url (by title
+    only when a paper has no url), best score first (no score last, then first seen), at most
+    `WEEKLY_TOP`. Project rows cover the projects active now: counts are summed, `waiting` is the
+    last digest's. Spend is not read from the digests: it is the cost of the runs started in the
+    week (local days Monday..Sunday) in every eligible project, read from the run logs as the
+    daily budget is."""
+    today = _local_day(clock.now())
+    monday = _week_start(week, today)
+    iso = monday.isocalendar()
+    label = f"{iso.year}-W{iso.week:02d}"
+    days = [monday + timedelta(days=n) for n in range(7)]
+    mine = [d for d in _digests(settings, clock) if monday <= _described(d) <= days[-1]]
+    by_day: dict[date, list[DailyDigest]] = {}
+    for d in mine:
+        by_day.setdefault(_described(d), []).append(d)
+
+    papers: list[DigestPaper] = []
+    urls: set[str] = set()
+    titles: set[str] = set()
+    for d in mine:
+        for paper in d.top:
+            if paper.url is not None:
+                if paper.url in urls:
+                    continue
+                urls.add(paper.url)
+            elif paper.title in titles:
+                continue
+            titles.add(paper.title)
+            papers.append(paper)
+    papers.sort(key=lambda p: (p.score is None, -(p.score or 0.0)))
+
+    setting = autopilot_settings.current(settings, clock=clock)
+    active = autopilot_settings.active_projects(setting, settings, clock=clock)
+    rows: list[DigestProject] = []
+    for slug in active:
+        seen = [p for d in mine for p in d.projects if p.slug == slug]
+        if not seen:
+            continue
+        rows.append(
+            DigestProject(
+                slug=slug,
+                new_candidates=sum(p.new_candidates for p in seen),
+                screened=sum(p.screened for p in seen),
+                includes=sum(p.includes for p in seen),
+                fulltexts=sum(p.fulltexts for p in seen),
+                waiting=seen[-1].waiting,
+                failed_runs=sum(p.failed_runs for p in seen),
+            )
+        )
+    week_runs = _day_runs(settings, frozenset(days), clock)
+    spent = sum(r.cost_usd for _, r in week_runs if r.cost_usd is not None)
+    return WeeklySummary(
+        week=label,
+        start=days[0].isoformat(),
+        end=days[-1].isoformat(),
+        days_covered=len(by_day),
+        # a day is described by the next morning's digest: today's is not due yet
+        days_missing=tuple(d.isoformat() for d in days if d not in by_day and d < today),
+        top=tuple(papers[:WEEKLY_TOP]),
+        projects=tuple(rows),
+        spent_usd=round(spent, 6),
+        cap_usd_per_day=mine[-1].cost.cap_usd if mine else None,
+    )
+
+
+def _cutoff(d: DailyDigest) -> datetime:
+    return datetime.fromisoformat(d.cutoff)
+
+
+def _described(d: DailyDigest) -> date:
+    """The local day a digest describes: the day before its cutoff (see `weekly_summary`)."""
+    return _local_day(_cutoff(d)) - timedelta(days=1)
+
+
+def render_weekly_markdown(s: WeeklySummary) -> str:
+    """The weekly summary as an email body: a `Subject:` line, a blank line, plain Markdown."""
+    lines = [
+        f"Subject: Research Factory — week {s.week}",
+        "",
+        f"Here is the week {s.week} ({s.start} to {s.end}), computed from "
+        f"{s.days_covered} daily digests. No agent wrote it.",
+        "",
+        "## Papers of the week",
+    ]
+    if not s.top:
+        lines.append("No papers were recorded this week.")
+    for n, paper in enumerate(s.top, start=1):
+        name = paper.title if paper.url is None else f"[{paper.title}]({paper.url})"
+        badge = f" [{', '.join(paper.badges)}]" if paper.badges else ""
+        score = "" if paper.score is None else f" (score {paper.score:.2f})"
+        lines.append(f"{n}. {name}{badge}{score}")
+    lines += ["", "## Projects"]
+    lines += [
+        f"- {p.slug}: {p.new_candidates} new candidates, {p.screened} screened, "
+        f"{p.includes} included, {p.fulltexts} full texts, {p.waiting} waiting for you, "
+        f"{p.failed_runs} failed runs"
+        for p in s.projects
+    ] or ["- no active project with a digest this week"]
+    cap = "" if s.cap_usd_per_day is None else f" (cap ${s.cap_usd_per_day:.2f} a day)"
+    lines += ["", f"Agent spend: ${s.spent_usd:.2f} over the week{cap}"]
+    if s.days_missing:
+        lines.append(f"No digest on: {', '.join(s.days_missing)}")
+    lines += ["", "Open the hub Autopilot page for the details: /autopilot/"]
+    return "\n".join(lines) + "\n"
+
+
+def fetch_promoted(project: Project, *, limit: int = 20) -> FetchSummary:
+    """Fetch full text, as the system, for the promoted works of `project` that have neither a
+    document nor an attempt yet, whatever route brought them in (the watch, a search, the feed).
+    No model; `fetch_fulltext` records every attempt and keeps its own budget and gating. At most
+    `limit` works (1..200)."""
+    from factory.sources.fulltext.registry import default_routes
+
+    return fetch_fulltext(
+        project,
+        routes=default_routes(project.settings),
+        limit=limit,
+        actor=project.system_actor(),
     )

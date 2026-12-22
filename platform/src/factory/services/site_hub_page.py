@@ -17,6 +17,7 @@ from typing import Final
 from sqlalchemy import text
 
 from factory.services.context import Project
+from factory.services.pages import SYNTHESIS_PAGE_COUNT_SQL
 from factory.services.site import (
     THEME_CSS,
     Planned,
@@ -153,10 +154,7 @@ def _line_numbers(project: Project, built: int) -> dict[str, int]:
             ).scalar()
             or 0
         )
-        out["pages"] = int(
-            conn.execute(text("SELECT COUNT(*) FROM events WHERE type = 'page.recorded'")).scalar()
-            or 0
-        )
+        out["pages"] = int(conn.execute(text(SYNTHESIS_PAGE_COUNT_SQL)).scalar() or 0)
         out["events"] = int(conn.execute(text("SELECT COUNT(*) FROM events")).scalar() or 0)
     return out
 

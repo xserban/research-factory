@@ -42,6 +42,7 @@ def test_levels() -> None:
         "seeds",
         "probe",
         "protocol",
+        "maintenance",
     ]
 
 

@@ -3,6 +3,7 @@ from sqlalchemy import MetaData
 from factory.events.blobs import BlobStore
 from factory.index.answers import answer_handlers, answer_tables
 from factory.index.appraisal import appraisal_handlers, appraisal_tables
+from factory.index.autopilot_items import autopilot_item_handlers, autopilot_item_tables
 from factory.index.briefings import briefing_handlers, briefing_tables
 from factory.index.budgets import (
     budget_handlers,
@@ -79,7 +80,7 @@ from factory.index.taxonomies import taxonomy_handlers, taxonomy_tables
 from factory.index.watch import run_started_handler, watch_handlers, watch_tables
 
 # Bump on any change to the tables or handlers below; the index is then rebuilt.
-PROJECTION_VERSION = "100"
+PROJECTION_VERSION = "101"
 
 
 def default_projection(blobs: BlobStore | None = None) -> Projection:
@@ -136,6 +137,7 @@ def default_projection(blobs: BlobStore | None = None) -> Projection:
     hypotheses = hypothesis_tables(metadata, protocol.protocols, project)
     labels = label_tables(metadata)
     decisions = decision_tables(metadata)
+    autopilot_items = autopilot_item_tables(metadata)
     renders = develop_tables(metadata)
     briefings = briefing_tables(metadata)
     experiments = experiment_tables(
@@ -200,6 +202,7 @@ def default_projection(blobs: BlobStore | None = None) -> Projection:
         **hypothesis_handlers(hypotheses),
         **label_handlers(labels),
         **decision_handlers(decisions),
+        **autopilot_item_handlers(autopilot_items, decisions),
         **develop_handlers(renders),
         **experiment_handlers(experiments),
         **appraisal_handlers(appraisals),

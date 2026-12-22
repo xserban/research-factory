@@ -3,6 +3,7 @@
 Usage: load_config.py [config.toml]. A missing file means all defaults.
 Output is shlex-quoted `NAME=value` lines meant for `eval`.
 """
+
 import shlex
 import sys
 import tomllib
@@ -23,6 +24,10 @@ def load(path: Path) -> dict[str, str]:
         "PROJECT_ROOT": str(raw.get("project_root", f"{runtime}/data")),
         "NOTIFY_COMMAND": str(raw.get("notify_command", "notify-send")),
         "NOTICES_BUDGET": str(int(str(raw.get("notices_budget", 50)))),
+        "WEEKLY_DELIVERY": str(raw.get("weekly_delivery", "none")),
+        "TIER2_SCREENING": "1" if raw.get("tier2_screening", False) is True else "0",
+        "TIER3_WEEKLY": "1" if raw.get("tier3_weekly", False) is True else "0",
+        "TIER3_EXECUTE": "1" if raw.get("tier3_execute", False) is True else "0",
         "CLI_COMMAND": str(raw.get("cli_command", "")),
     }
 

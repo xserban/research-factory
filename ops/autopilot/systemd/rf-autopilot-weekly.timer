@@ -1,0 +1,10 @@
+[Unit]
+Description=Research Factory autopilot weekly timer
+
+[Timer]
+OnCalendar=Mon *-*-* 07:30
+Persistent=true
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target

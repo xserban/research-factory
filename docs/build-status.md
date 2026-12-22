@@ -55,6 +55,15 @@ State at the restart-and-costs wrap-up (2026-11-12, after the unification on `ma
 4. Regenerate `docs/MAP.md` (`scripts/gen_map.py` is on the `docs-onboarding` line, not on this one).
 5. One live trial with the researcher (every feature of this line is untested live: Process now and Process all, the unit cap and time limit, resume, run costs, usage-limit detection): configure the feed on `agentic-science`, add two or three papers from the hub, Process now for screening once, to see the real `claude -p` flags work.
 
+## Slice 10: autopilot (PRs #103 and #104, 2026-12-21/22)
+
+| Branch | Content | Built | Reviewed | Tested | Merged |
+|---|---|---|---|---|---|
+| `autopilot` (PR #103) | Phase 1: settings events (`autopilot.configured`, `autopilot.digest_recorded`), daily digest, hub Autopilot page with switches, `ops/autopilot/` daily job and systemd units | yes | yes | touched tests locally; CI on the PR | no |
+| `autopilot-phase3` (PR #104, on #103) | Weekly summary; phase 2 (budget, screen plan, tier 2 screening); phase 3 (`maintenance` level, `autopilot.item_*`, `maintain-weekly` stage, `autopilot execute`, `autopilot fetch`, hub "This week"); project index 101 | yes | yes, fixes in | touched tests locally; CI on the PR | no |
+
+Every spending step is off by default (`tier2_screening`, `tier3_weekly`, `tier3_execute`); nothing has run against a real model; the plan's supervised live week (T13) is not done.
+
 ## Other unmerged branches
 
 `git branch --no-merged main` lists 43 branches (2026-11-11), most from the build of 2026-11-05 to 2026-11-07, landed into the slice 8 line through the `land-*` branches. See `docs/handoff-2026-11-05.md` for that build.

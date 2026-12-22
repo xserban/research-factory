@@ -114,6 +114,8 @@ HASHED_ALWAYS: frozenset[str] = frozenset(
 )
 OMITTED_WHEN_EMPTY: frozenset[str] = frozenset(
     {
+        # Autopilot items (slice 10, decision 174): an old log has none.
+        "autopilot_items",
         # Taxonomy, mining request and work layer tables (IDEA-50 T1): an old log has none.
         "taxonomies",
         "taxonomy_proposals",

@@ -25,6 +25,31 @@ writes the digest file and delivers it. It judges nothing.
 To only read a digest without recording it, call the MCP tool `digest_get` (it never records) or
 run `factory digest` without `--record`.
 
+## The weekly note and update plan (runner stage `maintain-weekly`)
+
+A separate headless run of the autopilot, one per project and week, with its own tools: it runs
+no watch cycle, records no digest and starts nothing. The routine above does not apply to it.
+
+1. Read the latest recorded digest with `digest_get` and `since="recorded"` (the one the weekly
+   job recorded just before). Read the waiting counts with `project_status` (the `human` block),
+   the feed's top items with `feed_list`, `conclusion_status` and `notice_list`.
+2. Write ONE note with `page_record`, scope `week:<ISO year>-W<ISO week>` of today (for example
+   `week:2026-W52`), plain and short: new works by route and the queries that found them,
+   conclusion changes, notices, what waits for the researcher. Take every number from the digest
+   as it stands; add prose and priority, not counts. No verdict on a paper, no citation
+   `[[works/...]]`, no quotation: name a work by the title the tool returned. If the check
+   refuses a sentence, correct it and record again.
+3. Suggest ONE plan with `decision_suggest`: level `maintenance`, subject `setting`, a short
+   explanation, at most 8 items. Each item has an `action` from the closed list (`screen-backlog`,
+   `extract-new`, `mine:<miner id>`, `references-new`, `feed-send`, `snowball-round`,
+   `protocol-amend`, `notice-assess`, `watch-full-replay`), a short text and `grounds` (event or
+   work ids from the tools). Only `feed-send` carries `targets`: the feed entry ids to send. Feed
+   papers enter screening only through a `feed-send` item. `recommended` may mark an item you
+   advise. If `decision_list` shows an earlier open maintenance plan of this project, name it in
+   `supersedes`.
+4. Select nothing: the researcher ticks the items. Never call `decision_select`, `page_record`
+   twice, or any tool not listed above.
+
 ## What the digest holds
 
 New candidates with the queries that returned them, counts of open human decisions, observed

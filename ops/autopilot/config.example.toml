@@ -12,5 +12,27 @@ notify_command = "notify-send"
 # Budget per project for `notices check --budget N`.
 notices_budget = 50
 
+# Tier 2: one budgeted agent screening run per active project with pending units, after tier 1.
+# Off until the researcher has checked a week of tier 1 (plan gate); the daily cap and the
+# per-project screen cap are set in the hub (Autopilot page) or with `factory autopilot cap`.
+tier2_screening = false
+
+# What weekly.sh does with the weekly Markdown file after writing it. "none" (or absent): nothing.
+# "gmail-draft": call deliver_gmail_draft.sh FILE, which creates a Gmail DRAFT, never a sent mail.
+# Credentials never go in this file or in the repository.
+weekly_delivery = "none"
+
 # Tests only: replaces `uv run --project <runtime_dir>/platform factory`.
 # cli_command = "/path/to/fake-factory"
+
+# Tier 3: after the computed weekly summary, per active project the digest is recorded and one
+# `maintain-weekly` agent run writes the weekly note and suggests one update plan (the researcher
+# ticks its items; nothing runs without it). Off until the researcher has seen the tier 2 days.
+# Spends from the same daily cap; the run is skipped when the cap is reached.
+tier3_weekly = false
+
+# Selected plan items: after screening, carry out up to 3 items per active project that the
+# researcher ticked in the weekly plan (`factory autopilot execute`), each once, budget checked
+# before each start. Human acts (snowball rounds, protocol amendments, notices) are never run;
+# they are closed as links to the hub. Off until the weekly plan has been used by hand.
+tier3_execute = false

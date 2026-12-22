@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Generate the autopilot service unit (absolute ExecStart, explicit PATH), copy the timer, enable it.
+# Generate the autopilot daily and weekly service units (absolute ExecStart, explicit PATH), copy the timer, enable it.
 # Run only after the researcher's go. Undo with uninstall.sh.
-# Usage: install.sh [--dry-run]   (--dry-run prints the unit and writes nothing)
+# Usage: install.sh [--dry-run]   (--dry-run prints both units and timers, writes nothing)
 # Env: SYSTEMCTL (default "systemctl"), HOME (unit directory is $HOME/.config/systemd/user).
 set -euo pipefail
 SRC="${BASH_SOURCE[0]}"
@@ -27,28 +27,42 @@ for d in "${dirs[@]}"; do
     case ":$UNIT_PATH:" in *":$d:"*) ;; *) UNIT_PATH="${UNIT_PATH:+$UNIT_PATH:}$d" ;; esac
 done
 
-unit() {
+unit() { # NAME DESCRIPTION SCRIPT
     cat <<UNIT
 [Unit]
-Description=Research Factory autopilot daily run
+Description=$2
 
 [Service]
 Type=oneshot
-ExecStart=$HERE/daily.sh
+ExecStart=$HERE/$3
 Environment=PATH=$UNIT_PATH
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
 UNIT
 }
 
+JOBS=(daily weekly)
+description() { # JOB
+    if [[ "$1" == daily ]]; then echo "Research Factory autopilot daily run"; else echo "Research Factory autopilot weekly summary"; fi
+}
+
 if ((DRY)); then
-    unit
+    for job in "${JOBS[@]}"; do
+        echo "# rf-autopilot-$job.service"
+        unit "$job" "$(description "$job")" "$job.sh"
+        echo "# rf-autopilot-$job.timer"
+        cat "$HERE/systemd/rf-autopilot-$job.timer"
+    done
     exit 0
 fi
 mkdir -p "$DEST"
-unit >"$DEST/rf-autopilot-daily.service"
-rm -f "$DEST/rf-autopilot-daily.timer"
-cp "$HERE/systemd/rf-autopilot-daily.timer" "$DEST/rf-autopilot-daily.timer"
+for job in "${JOBS[@]}"; do
+    unit "$job" "$(description "$job")" "$job.sh" >"$DEST/rf-autopilot-$job.service"
+    rm -f "$DEST/rf-autopilot-$job.timer"
+    cp "$HERE/systemd/rf-autopilot-$job.timer" "$DEST/rf-autopilot-$job.timer"
+done
 "$SYSTEMCTL" --user daemon-reload
-"$SYSTEMCTL" --user enable --now rf-autopilot-daily.timer
-echo "installed; next run:"
-"$SYSTEMCTL" --user list-timers rf-autopilot-daily.timer --no-pager
+for job in "${JOBS[@]}"; do
+    "$SYSTEMCTL" --user enable --now "rf-autopilot-$job.timer"
+done
+echo "installed; next runs:"
+"$SYSTEMCTL" --user list-timers 'rf-autopilot-*.timer' --no-pager

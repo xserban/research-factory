@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 import typer
@@ -36,6 +37,7 @@ autopilot_app = typer.Typer(
 )
 
 OFF_EXIT = 4
+NOTHING_EXIT = 5
 
 
 @contextmanager
@@ -224,6 +226,128 @@ def digest_cmd(
         typer.echo(json.dumps(built.model_dump(mode="json"), indent=2))
     else:
         typer.echo(ap.render_markdown(built), nl=False)
+
+
+@autopilot_app.command("weekly")
+def weekly_cmd(
+    ctx: typer.Context,
+    week: Annotated[
+        str | None, typer.Option("--week", help="ISO week YYYY-Www; default the last one ended.")
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the JSON document.")] = False,
+    out: Annotated[
+        Path | None, typer.Option("--out", help="Also write the Markdown to this file.")
+    ] = None,
+) -> None:
+    """The computed weekly summary, rolled up from the week's recorded daily digests."""
+    state = _state(ctx)
+    with _refusals():
+        built = ap.weekly_summary(state.settings, clock=state.clock, week=week)
+    markdown = ap.render_weekly_markdown(built)
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(markdown, encoding="utf-8")
+    if as_json:
+        typer.echo(json.dumps(built.model_dump(mode="json"), indent=2))
+    elif out is None:
+        typer.echo(markdown, nl=False)
+
+
+@autopilot_app.command("budget")
+def budget_cmd(
+    ctx: typer.Context,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the JSON document.")] = False,
+) -> None:
+    """Today's agent spend against the daily cap. Exit 3 when nothing remains. Reads only."""
+    state = _state(ctx)
+    now = ap.budget(state.settings, clock=state.clock)
+    if as_json:
+        typer.echo(json.dumps(now.model_dump(mode="json"), indent=2))
+    else:
+        typer.echo(
+            f"{now.day}: spent ${now.spent_usd:.2f} of ${now.cap_usd:.2f}, "
+            f"remaining ${now.remaining_usd:.2f}"
+            + (f" ({len(now.unpriced_runs)} runs report no cost)" if now.unpriced_runs else "")
+        )
+    if now.exhausted:
+        raise typer.Exit(3)
+
+
+@autopilot_app.command("screen-plan")
+def screen_plan_cmd(ctx: typer.Context) -> None:
+    """One line `SLUG CAP` per active project with screening pending; nothing when none. For
+    `daily.sh`. Reads only; checks no budget."""
+    state = _state(ctx)
+    for target in ap.screen_plan(state.settings, clock=state.clock):
+        typer.echo(f"{target.slug} {target.cap}")
+
+
+@autopilot_app.command("execute")
+def execute_cmd(
+    ctx: typer.Context,
+    wait: Annotated[
+        bool, typer.Option("--wait", help="Wait for a started run to end, then reconcile.")
+    ] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the JSON document.")] = False,
+) -> None:
+    """Carry out the first selected maintenance item of `--project` (an active project), once.
+    Exit 0 when something happened, 5 when nothing is pending, 2 on refusal, 3 when today's
+    agent spend has reached the daily cap (nothing is done)."""
+    from factory.cli import main
+    from factory.services import autopilot_execute as ex
+
+    state = _state(ctx)
+    now = aps.current(state.settings, clock=state.clock)
+    project = main._resolve_project(state)
+    slug = project.paths.slug
+    if slug not in aps.active_projects(now, state.settings, clock=state.clock):
+        typer.echo(f"project: {slug} is not an active autopilot project", err=True)
+        raise typer.Exit(2)
+    if ap.budget(state.settings, clock=state.clock).exhausted:
+        typer.echo("budget: today's agent spend has reached the daily cap", err=True)
+        raise typer.Exit(3)
+    with _refusals():
+        result = ex.execute_next(project, unit_cap=now.screen_cap_per_project)
+    if wait and result.status == "started" and result.run_id is not None:
+        from factory.services import runner
+
+        runner.wait(result.run_id)
+        ex.reconcile(project)
+    if as_json:
+        typer.echo(json.dumps(result.model_dump(mode="json"), indent=2))
+    else:
+        parts: list[str] = [result.status]
+        if result.item_id:
+            parts.append(f"{result.item_id} {result.action}")
+        for extra in (result.run_id, result.link, result.reason):
+            if extra:
+                parts.append(extra)
+        typer.echo(" | ".join(parts))
+    if result.status == "refused":
+        raise typer.Exit(2)
+    if result.status == "nothing":
+        raise typer.Exit(NOTHING_EXIT)
+
+
+@autopilot_app.command("fetch")
+def fetch_cmd(
+    ctx: typer.Context,
+    limit: Annotated[int, typer.Option("--limit", help="At most this many works (1 to 200).")] = 20,
+) -> None:
+    """Fetch full text, as the system, for the promoted works of `--project` (an active project)
+    with no document and no attempt yet, whatever brought them in. No model."""
+    from factory.cli import main, render
+
+    state = _state(ctx)
+    now = aps.current(state.settings, clock=state.clock)
+    project = main._resolve_project(state)
+    if project.paths.slug not in aps.active_projects(now, state.settings, clock=state.clock):
+        typer.echo(f"project: {project.paths.slug} is not an active autopilot project", err=True)
+        raise typer.Exit(2)
+    with _refusals():
+        summary = ap.fetch_promoted(project, limit=limit)
+    for line in render.fetch_lines(summary):
+        typer.echo(line)
 
 
 @autopilot_app.command("status")

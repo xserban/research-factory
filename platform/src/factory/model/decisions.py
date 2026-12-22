@@ -2,9 +2,11 @@
 
 Invariants enforced here (validated at the boundary, before any event is written):
 - A decision is a set of suggested items at one level (goal, questions, plan, seeds, probe,
-  protocol), with the step explained and each item grounded in references (a probe id, a seed id,
-  a document name, an earlier decision id). An empty `grounds` is legal to write; a later check
-  rule flags it. Item ids are unique within a decision.
+  protocol, maintenance), with the step explained and each item grounded in references (a probe
+  id, a seed id, a document name, an earlier decision id). An empty `grounds` is legal to write;
+  a later check rule flags it. Item ids are unique within a decision.
+- At level `maintenance` every item carries an `action` (a closed list, `model/maintenance.py`);
+  `targets` (feed entry ids) go with `feed-send` only; no other level carries either.
 - `recommended` marks an item the agent advises. Only technical subjects (`TECHNICAL_SUBJECTS`)
   may carry it; a research subject is the scientist's to choose and carries no recommendation.
 - A selection names suggested item ids (unique) and may add free-text items. At least one of
@@ -25,7 +27,9 @@ from typing import Annotated, Self
 from pydantic import Field, StringConstraints, model_validator
 
 from factory.model.base import StrictModel
+from factory.model.feed import EntryId
 from factory.model.identity import DecisionId
+from factory.model.maintenance import ACTION_RE
 from factory.model.screening import Channel, NonBlank
 
 ITEM_ID_RE = r"^I\d{2,}$"
@@ -50,6 +54,7 @@ class DecisionLevel(StrEnum):
     SEEDS = "seeds"
     PROBE = "probe"
     PROTOCOL = "protocol"
+    MAINTENANCE = "maintenance"
 
 
 class DecisionItem(StrictModel):
@@ -59,6 +64,8 @@ class DecisionItem(StrictModel):
     text: Text
     grounds: tuple[Annotated[str, StringConstraints(min_length=1, max_length=200)], ...] = ()
     recommended: bool = False
+    action: Annotated[str, StringConstraints(pattern=ACTION_RE)] | None = None
+    targets: tuple[EntryId, ...] = Field(default=(), max_length=MAX_ITEMS)
 
 
 class DecisionSuggested(StrictModel):
@@ -81,6 +88,19 @@ class DecisionSuggested(StrictModel):
             raise ValueError(
                 f"subject {self.subject!r} is a research subject: no item may be recommended"
             )
+        for item in self.items:
+            if self.level is DecisionLevel.MAINTENANCE:
+                if item.action is None:
+                    raise ValueError(f"item {item.item_id}: a maintenance item needs an action")
+            elif item.action is not None or item.targets:
+                raise ValueError(
+                    f"item {item.item_id}: action and targets belong to maintenance items only"
+                )
+            if bool(item.targets) != (item.action == "feed-send"):
+                raise ValueError(
+                    f"item {item.item_id}: targets (feed entry ids) are required for feed-send "
+                    "and allowed for no other action"
+                )
         if self.supersedes == self.decision_id:
             raise ValueError("a decision cannot supersede itself")
         return self

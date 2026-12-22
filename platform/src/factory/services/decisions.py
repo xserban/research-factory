@@ -144,7 +144,8 @@ def suggest(
     """Record an agent's suggestion set and return its `dec_` id. Refused, with nothing written:
     a non-agent actor (`actor`); a payload the model rejects, such as duplicate item ids, a
     `recommended` item on a research subject or a bad subject (dotted paths); a `supersedes` that
-    is unknown or already superseded. Text that names a held-out seed (R-20) is scrubbed, silently,
+    is unknown or already superseded, or names a maintenance decision the researcher has selected.
+    Text that names a held-out seed (R-20) is scrubbed, silently,
     before it is recorded; in `subject` (a slug) the token is `withheld`."""
     if actor.kind != "agent":
         raise _refuse("actor", "only an agent suggests a decision")
@@ -166,13 +167,23 @@ def suggest(
         if supersedes is not None:
             with project.index.connect() as conn:
                 prior = conn.execute(
-                    text("SELECT superseded_by FROM decision_sets WHERE decision_id = :d"),
+                    text(
+                        "SELECT superseded_by, level, sel_event FROM decision_sets "
+                        "WHERE decision_id = :d"
+                    ),
                     {"d": supersedes},
                 ).first()
             if prior is None:
                 issues.append(ValidationIssue("supersedes", "unknown decision"))
             elif prior[0] is not None:
                 issues.append(ValidationIssue("supersedes", "already superseded"))
+            elif prior[1] == DecisionLevel.MAINTENANCE.value and prior[2] is not None:
+                # superseding would silently cancel the researcher's ticks still to be carried out
+                issues.append(
+                    ValidationIssue(
+                        "supersedes", "a selected maintenance plan is not superseded: suggest anew"
+                    )
+                )
         if issues:
             raise FactoryValidationError(issues)
         input_blob = project.blobs.put_json(payload.model_dump(mode="json"))

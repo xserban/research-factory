@@ -13,8 +13,13 @@ SPEC = ModuleSpec(
     name="decisions",
     kind=ModuleKind.PROPOSAL,
     events=EventFamily(
-        types=("decision.suggested", "decision.selected"),
-        tables=("decision_sets", "decision_items"),
+        types=(
+            "decision.suggested",
+            "decision.selected",
+            "autopilot.item_started",
+            "autopilot.item_finished",
+        ),
+        tables=("decision_sets", "decision_items", "autopilot_items"),
     ),
     checks=(
         CheckRule("record-without-selection", ("warning", "error", "error")),

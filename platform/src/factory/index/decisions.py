@@ -69,6 +69,10 @@ def decision_tables(metadata: MetaData) -> DecisionTables:
         Column("recommended", Integer, nullable=False),
         Column("origin", String, nullable=False),
         Column("status", String, nullable=False),
+        # Maintenance items (slice 10): the action kind and feed entry ids; NULL / "[]" elsewhere,
+        # so a log written before the level existed folds to the same rows.
+        Column("action", String),
+        Column("targets", String, nullable=False, server_default="[]"),
     )
     return DecisionTables(decisions, items)
 
@@ -113,6 +117,8 @@ def decision_handlers(t: DecisionTables) -> dict[str, Handler]:
                     recommended=int(item.recommended),
                     origin="suggested",
                     status="proposed",
+                    action=item.action,
+                    targets=canonical_json(list(item.targets)).decode(),
                 )
             )
         if p.supersedes is not None:

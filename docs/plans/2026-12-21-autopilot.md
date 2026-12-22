@@ -1,6 +1,6 @@
 # Autopilot: scheduled daily intake and weekly update plans (plan, 2026-12-21)
 
-Status: phase 1 (T0–T3b) built, reviewed, review fixes in, on branch `autopilot` (not merged); phases 2 and 3 not started. Spec: [slice-10-autopilot.md](../specs/slice-10-autopilot.md). Rulings R1 to R8 made 2026-12-21 (spec section 9): $5 daily cap, `agentic-science` and `chest-ct-vlm` active at install; added 2026-12-21: daily top-5 digest (R9) and hub on/off and project switches (R10), feed sends only through the weekly plan, desktop notification plus a Gmail draft. Branch: `autopilot`, one worktree, off main.
+Status: phase 1 (T0–T3b) on `autopilot` (PR #103, not merged); weekly summary, phase 2 (T4–T6) and phase 3 (T7–T12) built and reviewed on the stack `autopilot-weekly` → `autopilot-phase2` → `autopilot-phase3` (not pushed, not merged); review fixes in. Every spending step is off in the config by default (`tier2_screening`, `tier3_weekly`, `tier3_execute`). T13's live week and the Gmail draft step are not done; nothing has run against a real model. Spec: [slice-10-autopilot.md](../specs/slice-10-autopilot.md). Rulings R1 to R10 (spec section 9). Project index version 101 (runtime move at deploy).
 
 ## 1. Goal
 
