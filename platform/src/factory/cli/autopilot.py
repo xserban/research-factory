@@ -291,7 +291,8 @@ def execute_cmd(
     as_json: Annotated[bool, typer.Option("--json", help="Print the JSON document.")] = False,
 ) -> None:
     """Carry out the first selected maintenance item of `--project` (an active project), once.
-    Exit 0 when something happened, 5 when nothing is pending, 2 on refusal."""
+    Exit 0 when something happened, 5 when nothing is pending, 2 on refusal, 3 when today's
+    agent spend has reached the daily cap (nothing is done)."""
     from factory.cli import main
     from factory.services import autopilot_execute as ex
 
@@ -302,6 +303,9 @@ def execute_cmd(
     if slug not in aps.active_projects(now, state.settings, clock=state.clock):
         typer.echo(f"project: {slug} is not an active autopilot project", err=True)
         raise typer.Exit(2)
+    if ap.budget(state.settings, clock=state.clock).exhausted:
+        typer.echo("budget: today's agent spend has reached the daily cap", err=True)
+        raise typer.Exit(3)
     with _refusals():
         result = ex.execute_next(project, unit_cap=now.screen_cap_per_project)
     if wait and result.status == "started" and result.run_id is not None:

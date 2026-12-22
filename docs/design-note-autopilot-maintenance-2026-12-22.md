@@ -52,3 +52,22 @@ The mechanical check differs: a weekly page is checked against the project's lat
 `services/autopilot_execute.py`: `execute_next(project, unit_cap)` reconciles, refuses (nothing written) while a run or pipeline holds the project, then carries out the first pending item (decision order, then item id), once. `run` kinds start the runner stage and record the start with the run id; a refused start is recorded as a start without a run and a finish `skipped` with the reason. `references-new` runs `extract_references` as the system actor (as the pipeline's automatic steps already do), capped at the unit cap, and records `complete`, `failed` or `skipped`. `link` kinds (`watch-full-replay` among them) are closed `linked` and return the hub link; every pending link item is closed in the call that finds it, before the next executable item, so human acts never use up one of the daily script's three calls. `factory --project SLUG autopilot execute [--wait] [--json]` (active projects only; permission `cli:autopilot execute` = work:run) exits 0 when something happened, 5 when nothing is pending, 2 on refusal. `daily.sh` calls it after screening when `tier3_execute = true`.
 
 **No change to the runner's watcher.** Spec 5.3 has the watcher record the finish of a run's item. Instead `reconcile` closes each started item whose run has ended (`complete`, or `failed` for a failed or lost run), at the start of every `execute_next`. The finish is therefore recorded at the next call, not at the run's end; a started item with no run id is left alone.
+
+## 9. Review fixes (2026-12-22)
+
+- A start refused for a reason other than "no pending unit for the stage" (the `claude`
+  executable missing, a failed launch, a failed calibration, a run or pipeline opened meanwhile)
+  writes nothing: the item stays pending and the next call retries. Only a `stage` refusal closes
+  the item as `skipped`.
+- Before starting a run item, `execute_next` adopts a run of the same stage started after the
+  selection that no item start records (a crash between `start_run` and the item start), so an
+  item never gets a second run. A run the researcher started by hand in that window is adopted
+  too: it is the same work.
+- `reconcile` reads every started, unfinished item with a run, whatever its decision's state;
+  `record_item_finished` closes a started item even when its decision was superseded or
+  re-selected since.
+- `decision_suggest` refuses to supersede a maintenance decision the researcher has selected
+  (it would cancel ticks still to be carried out).
+- `factory autopilot execute` reads the budget itself and exits 3 when the cap is reached.
+- Open: a run ended on the usage limit is closed `complete`; resuming it is the researcher's.
+  Hub counters that count `page.recorded` now include weekly notes.

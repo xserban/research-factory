@@ -19,6 +19,7 @@ Invariants:
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from typing import Final, Literal
 
 from factory.errors import FactoryValidationError
@@ -61,7 +62,7 @@ def reconcile(project: Project) -> list[str]:
     """Record `autopilot.item_finished` (`complete`, or `failed` for a failed or lost run) for
     each started item whose run has ended; return the closed item ids. An item whose run is open,
     or that has no run, is left alone."""
-    started = [s for s in items.pending_items(project) if s.status == "started" and s.run_id]
+    started = items.open_started(project)
     if not started:
         return []
     runner.run_status(project)  # reconciles runs whose process is gone
@@ -215,12 +216,44 @@ def _execute_one(
         return _deterministic(project, state, unit_cap, lookup)
     stage = runner_stage(state.action)
     assert stage is not None
+    orphan = _unrecorded_run(project, state, stage)
+    if orphan is not None:
+        # An earlier call started this item's run and stopped before recording it: adopt that
+        # run, never start a second one.
+        items.record_item_started(
+            project, decision_id=state.decision_id, item_id=state.item_id, run_id=orphan
+        )
+        return _result(state, "started", run_id=orphan, reason="adopted an unrecorded run")
     try:
         run_id = runner.start_run(project, stage, unit_cap=unit_cap)
     except FactoryValidationError as exc:
         reason = "; ".join(f"{i.field}: {i.reason}" for i in exc.issues)
-        return _skip(project, state, reason)
+        if all(i.field == "stage" for i in exc.issues):
+            return _skip(project, state, reason)  # nothing to do for this stage: a true skip
+        # PATH, launch, calibration, a run or pipeline opened meanwhile: transient, retried
+        # by the next call, nothing written.
+        return _result(state, "refused", reason=reason)
     items.record_item_started(
         project, decision_id=state.decision_id, item_id=state.item_id, run_id=run_id
     )
     return _result(state, "started", run_id=run_id)
+
+
+def _unrecorded_run(project: Project, state: ItemState, stage: str) -> str | None:
+    """The oldest run of `stage` started after the item's selection that no item start records,
+    or None. Such a run is one an earlier call started without recording it (a crash between
+    the two writes); a run the researcher started by hand in that window is adopted too, which
+    is the same work."""
+    since = items.selection_ts(project, state.decision_id)
+    if since is None:
+        return None
+    after = datetime.fromisoformat(since)
+    taken = items.recorded_run_ids(project)
+    found = [
+        v
+        for v in runner.run_status(project, reconcile=False)
+        if v.stage == stage
+        and v.run_id not in taken
+        and datetime.fromisoformat(v.started_at) > after
+    ]
+    return min(found, key=lambda v: datetime.fromisoformat(v.started_at)).run_id if found else None

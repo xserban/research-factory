@@ -296,3 +296,102 @@ def test_cli_held_project_exits_2(
     chosen(project, agent, human, "I01")
     monkeypatch.setattr(runner, "has_open_run", lambda p: True)
     assert _cli(settings).exit_code == 2
+
+
+# --- review fixes -------------------------------------------------------------------------
+
+
+def test_a_transient_start_refusal_writes_nothing_and_is_retried(
+    project: Project,
+    agent: Actor,
+    human: Actor,
+    fake_runs: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dec = chosen(project, agent, human, "I01")
+
+    def no_claude(project: Project, stage: str, *, unit_cap: int | None = None) -> str:
+        raise FactoryValidationError([ValidationIssue("claude", "not on PATH")])
+
+    monkeypatch.setattr(runner, "start_run", no_claude)
+    got = ex.execute_next(project, unit_cap=3)
+    assert got.status == "refused" and "claude" in (got.reason or "")
+    assert ap.item_state(project, dec, "I01").status == "pending"
+
+
+def _view(run_id: str, stage: str, started_at: str) -> runner.RunView:
+    return runner.RunView(
+        run_id=run_id,
+        stage=stage,
+        model="m",
+        unit_cap=3,
+        started_at=started_at,
+        status="running",
+        exit_status=None,
+        counts_before={},
+        counts_after=None,
+    )
+
+
+def test_an_unrecorded_run_is_adopted_not_started_again(
+    project: Project,
+    agent: Actor,
+    human: Actor,
+    fake_runs: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dec = chosen(project, agent, human, "I01")
+    views = [
+        _view("run_old", "screen", "2000-01-01T00:00:00+00:00"),  # before the selection
+        _view("run_x", "extract", "2099-01-01T00:00:00+00:00"),  # another stage
+        _view("run_orphan", "screen", "2099-01-01T00:00:00+00:00"),
+    ]
+    monkeypatch.setattr(runner, "run_status", lambda p, **k: views)
+    got = ex.execute_next(project, unit_cap=3)
+    assert (got.status, got.run_id) == ("started", "run_orphan")
+    assert fake_runs["started"] == []
+    assert ap.item_state(project, dec, "I01").run_id == "run_orphan"
+
+
+def test_reconcile_closes_a_started_item_whose_decision_was_reselected(
+    project: Project, agent: Actor, human: Actor, fake_runs: dict[str, object]
+) -> None:
+    dec = chosen(project, agent, human, "I01")
+    assert ex.execute_next(project, unit_cap=3).status == "started"
+    # the researcher selects again without I01 while its run is going
+    svc.select(project, human, dec, ["I05"], [], "", Channel.CLI)
+    fake_runs["outcomes"]["run_0"] = "complete"  # type: ignore[index]
+    assert ex.reconcile(project) == ["I01"]
+    assert ap.item_state(project, dec, "I01").outcome == "complete"
+
+
+def test_a_selected_maintenance_plan_cannot_be_superseded(
+    project: Project, agent: Actor, human: Actor
+) -> None:
+    dec = chosen(project, agent, human, "I01")
+    with pytest.raises(FactoryValidationError):
+        svc.suggest(
+            project, agent, DecisionLevel.MAINTENANCE, "setting", "Again.", ITEMS, supersedes=dec
+        )
+
+
+def test_cli_refuses_when_the_budget_is_spent(
+    settings: Settings,
+    clock: object,
+    project: Project,
+    agent: Actor,
+    human: Actor,
+    fake_runs: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from factory.services import autopilot as autopilot_service
+
+    _activate(settings, clock)
+    dec = chosen(project, agent, human, "I01")
+    spent = autopilot_service.budget(settings, clock=clock).model_copy(  # type: ignore[arg-type]
+        update={"exhausted": True, "remaining_usd": 0.0}
+    )
+    monkeypatch.setattr(autopilot_service, "budget", lambda *a, **k: spent)
+    result = _cli(settings)
+    assert result.exit_code == 3
+    assert ap.item_state(project, dec, "I01").status == "pending"

@@ -124,6 +124,40 @@ def pending_items(project: Project) -> list[ItemState]:
     return [_read(project, d, i) for d, i in keys]
 
 
+def open_started(project: Project) -> list[ItemState]:
+    """Items started with a run and not finished, whatever their decision's state now (a
+    superseded or re-selected decision included), in decision then item order."""
+    project.index.sync()
+    with project.index.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT decision_id, item_id FROM autopilot_items "
+                "WHERE started_event IS NOT NULL AND finished_event IS NULL "
+                " AND run_id IS NOT NULL ORDER BY decision_id, item_id"
+            )
+        ).all()
+    return [_read(project, str(r[0]), str(r[1])) for r in rows]
+
+
+def recorded_run_ids(project: Project) -> frozenset[str]:
+    """Every run id an item start has recorded."""
+    project.index.sync()
+    with project.index.connect() as conn:
+        rows = conn.execute(
+            text("SELECT run_id FROM autopilot_items WHERE run_id IS NOT NULL")
+        ).all()
+    return frozenset(str(r[0]) for r in rows)
+
+
+def selection_ts(project: Project, decision_id: str) -> str | None:
+    """When the human selection of `decision_id` was recorded (index timestamp format)."""
+    with project.index.connect() as conn:
+        row = conn.execute(
+            text("SELECT sel_ts FROM decision_sets WHERE decision_id = :d"), {"d": decision_id}
+        ).first()
+    return None if row is None or row[0] is None else str(row[0])
+
+
 def record_item_started(
     project: Project, *, decision_id: str, item_id: str, run_id: str | None
 ) -> str:
@@ -172,7 +206,9 @@ def record_item_finished(
     `linked` on a kind the system runs; a second finish."""
     with project.writing():
         state = _read(project, decision_id, item_id)
-        if not state.selected:
+        # A started item was licensed when it started: it may be closed even if its decision was
+        # superseded or re-selected since, so a run never leaves it started forever.
+        if not state.selected and state.status != "started":
             raise _refuse("item_id", "not selected by a human selection")
         if state.status == "finished":
             raise _refuse("item_id", "already finished")
