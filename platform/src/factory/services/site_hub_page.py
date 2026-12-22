@@ -154,10 +154,7 @@ def _line_numbers(project: Project, built: int) -> dict[str, int]:
             ).scalar()
             or 0
         )
-        out["pages"] = int(
-            conn.execute(text(SYNTHESIS_PAGE_COUNT_SQL)).scalar()
-            or 0
-        )
+        out["pages"] = int(conn.execute(text(SYNTHESIS_PAGE_COUNT_SQL)).scalar() or 0)
         out["events"] = int(conn.execute(text("SELECT COUNT(*) FROM events")).scalar() or 0)
     return out
 

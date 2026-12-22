@@ -694,10 +694,7 @@ def line_stations(project: Project, d: FlowData) -> list[dict[str, Any]]:
             ).scalar()
             or 0
         )
-        pages = int(
-            conn.execute(text(SYNTHESIS_PAGE_COUNT_SQL)).scalar()
-            or 0
-        )
+        pages = int(conn.execute(text(SYNTHESIS_PAGE_COUNT_SQL)).scalar() or 0)
     ft = d.prisma.full_text
     built: int | None
     try:
