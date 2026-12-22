@@ -25,14 +25,21 @@ from factory.model.base import StrictModel
 from factory.model.identity import ULID_RE
 
 PAGE_ID_RE = rf"^pg_{ULID_RE}$"
-SCOPE_RE = r"^(?:overview|(?:technique|stage|field)=[a-z0-9][a-z0-9-]*)$"
-"""A page's scope: the whole corpus, or one technique, stage or field (a taxonomy value)."""
+WEEK_SCOPE_RE = r"^week:\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$"
+"""The scope of a weekly-update page: the ISO week of the project, e.g. `week:2026-W52`."""
+SCOPE_RE = (
+    r"^(?:overview|(?:technique|stage|field)=[a-z0-9][a-z0-9-]*"
+    r"|week:\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3]))$"
+)
+"""A page's scope: the whole corpus, one technique, stage or field (a taxonomy value), or one ISO
+week of the project (a weekly-update page)."""
 SHA256_HEX_RE = r"^[0-9a-f]{64}$"
 
 
 class PageRecorded(StrictModel):
     page_id: str = Field(pattern=PAGE_ID_RE)
-    kind: Literal["synthesis"]
+    kind: Literal["synthesis", "weekly-update"]
+    """`weekly-update` (slice 10) is the autopilot's weekly note; its scope is a `week:` scope."""
     scope: str = Field(pattern=SCOPE_RE, max_length=120)
     title: str = Field(min_length=1, max_length=200)
     body_sha256: str = Field(pattern=SHA256_HEX_RE)

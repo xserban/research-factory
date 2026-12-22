@@ -571,6 +571,27 @@ STAGES.update(
             unit="maintain step",
             fixed_cap=1,
         ),
+        # The weekly note and update plan of the autopilot (slice 10, spec 5.4): read-only
+        # tools, one page and one suggested decision. It selects, sends and runs nothing, and has
+        # no Bash (the runner allows factory tools only).
+        "maintain-weekly": StageSpec(
+            model="claude-sonnet-5-5",
+            skill="rf-living",
+            role="weekly planner",
+            tools=(
+                f"{_P}digest_get",
+                f"{_P}project_status",
+                f"{_P}feed_list",
+                f"{_P}conclusion_status",
+                f"{_P}notice_list",
+                f"{_P}page_record",
+                f"{_P}decision_suggest",
+                f"{_P}decision_list",
+            ),
+            kinds=(),
+            unit="project-week",
+            fixed_cap=1,
+        ),
         # Pass B of extraction, a run of its own: another model than pass A (the engine refuses a
         # model both passes share) and, as every run, a session of its own. It extracts only the
         # works the protocol's dual sample serves it.
@@ -623,6 +644,9 @@ CONDUCT_STAGES: Final = (
 )
 """The stages the conductor starts; their pending unit is its current step (`conductor.pending`).
 `screen` and `extract` are also conductor steps but keep their own work-queue pending units."""
+WEEKLY_STAGE: Final = "maintain-weekly"
+"""The autopilot's weekly stage; its one pending unit is the project-week without a weekly note
+(`services.pages.weekly_update_pending`)."""
 CHAT_STAGES: Final = ("spar", "ask")
 """The stages that answer chat requests (`services/chat_requests.py`): one request per run; their
 pending units are the open requests of the stage's kind."""
@@ -973,6 +997,16 @@ def _prompt(
             f"{SCREEN_BATCH} records is {SCREEN_BATCH} units. If a stage serves no batch because "
             "of a `blocked` reason, report it verbatim and go on to the next stage.\n\n"
         )
+    if stage == WEEKLY_STAGE:
+        parameters = f"project `{slug}`, role `{spec.role}`, model `{spec.model}`, "
+        extra = (
+            "Weekly order for this run: follow the skill's section for the stage `maintain-weekly` "
+            "and none of its routine of running watch cycles or recording a digest. Read the "
+            'latest recorded digest with `digest_get` (`since="recorded"`), write one note with '
+            "`page_record` (scope `week:<ISO year>-W<ISO week>` of today), then suggest one "
+            "`decision_suggest` at level `maintenance`. Select nothing, send nothing, run "
+            "nothing.\n\n"
+        )
     if spec.skill == "rf-intuition":
         extra = (
             "Proposing background concepts (`concept_propose`, `concept_link`) is out of scope "
@@ -1104,6 +1138,10 @@ def pending_units(project: Project, stage: str) -> dict[str, int]:
         from factory.services.conductor import pending_units as conductor_pending
 
         return {stage: conductor_pending(project, stage)}
+    if stage == WEEKLY_STAGE:
+        from factory.services.pages import weekly_update_pending
+
+        return {stage: weekly_update_pending(project)}
     if stage in SPAR2_STAGES:
         from factory.services.spar_v2 import pending_by_role
 

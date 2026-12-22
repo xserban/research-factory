@@ -39,3 +39,11 @@ Folds are total and atomic. A start folds only for an item of a live (not supers
 ## 6. Compatibility
 
 Older logs hold no `action`, `targets` or item events; they fold unchanged. A rebuild of a log with the new events under older code is not supported (the older catalog does not know them).
+
+## 7. The weekly note (task T9)
+
+`page.recorded` gains kind `weekly-update`. Its scope is the project-week, `week:YYYY-Www` (ISO week, `WEEK_SCOPE_RE`), added to `SCOPE_RE`; the project is implicit because the event is project-scope. Older events (kind `synthesis`) validate unchanged. `record_page` derives the kind from the scope.
+
+The mechanical check differs: a weekly page is checked against the project's latest recorded digest (`weekly_context`), not the corpus. Every number must occur in the digest's Markdown rendering (agent view) or in the scope; a citation or quotation cannot be verified there, so any fails the check. The fingerprint is the digest id, so the page is stale once a later digest is recorded. A week page is refused when no digest is recorded.
+
+`list_pages` returns syntheses only by default, so the hub and site readers (which look the scope up in the corpus) are unaffected; `kinds=("weekly-update",)` lists the notes. `digest_get` takes `since="recorded"`: the latest recorded digest as stored (a plain `last` is empty after the weekly job recorded it). The runner stage `maintain-weekly` (skill `rf-living`) is pending (`weekly_update_pending`) when the latest `digest.generated` has no weekly-update page recorded after it.

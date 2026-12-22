@@ -33,7 +33,7 @@ from sqlalchemy import text
 from factory.errors import FactoryValidationError, ValidationIssue
 from factory.events.envelope import Actor
 from factory.model.base import StrictModel
-from factory.model.pages import SCOPE_RE, PageRecorded
+from factory.model.pages import SCOPE_RE, WEEK_SCOPE_RE, PageRecorded
 from factory.services.context import Project
 from factory.services.site_corpus import corpus_payload
 
@@ -111,6 +111,21 @@ class Context:
     fingerprint: str
 
 
+WEEKLY_RULES = """RULES (weekly update)
+1. Write from the DIGEST below only: say nothing it does not show. No verdict on a paper, no
+   conclusion statement, no outside knowledge.
+2. Numbers: only numbers of the DIGEST (counts, dates, ids' counts); do not compute or round.
+3. Do not cite `[[works/...]]` and do not quote: name a work by the title the digest gives.
+4. Plain Markdown, short: new works by route, conclusion changes, notices, what waits for the
+   researcher. Begin with "# Weekly update <week>"."""
+
+
+def is_weekly(scope: str) -> bool:
+    """Whether `scope` is a project-week scope (`week:YYYY-Www`), which holds a weekly-update
+    page rather than a synthesis of the corpus."""
+    return re.match(WEEK_SCOPE_RE, scope) is not None
+
+
 def _issue(field: str, message: str) -> FactoryValidationError:
     return FactoryValidationError([ValidationIssue(field, message)])
 
@@ -123,6 +138,8 @@ def subset(payload: dict[str, Any], scope: str) -> tuple[list[dict[str, Any]], s
     """The works of a scope and its label."""
     if not re.match(SCOPE_RE, scope):
         raise _issue("scope", "use overview, technique=<value>, stage=<value> or field=<value>")
+    if is_weekly(scope):
+        raise _issue("scope", "a weekly scope has no corpus subset")
     works: list[dict[str, Any]] = payload["works"]
     if scope == "overview":
         return works, "the whole corpus"
@@ -214,6 +231,8 @@ def _digest(works: list[dict[str, Any]]) -> tuple[str, dict[str, str]]:
 
 def context(project: Project, scope: str, payload: dict[str, Any] | None = None) -> Context:
     """The brief of a scope, computed from the recorded rows."""
+    if is_weekly(scope):
+        return weekly_context(project, scope)
     data = payload or corpus_payload(project)
     works, label = subset(data, scope)
     stats = _stats(works, len(data["works"]))
@@ -228,6 +247,31 @@ def context(project: Project, scope: str, payload: dict[str, Any] | None = None)
         digest,
         quote_text,
         fp,
+    )
+
+
+def weekly_context(project: Project, scope: str) -> Context:
+    """The brief of a project-week: the project's latest recorded digest (Markdown rendering,
+    the agent view of it), nothing from the corpus. Numbers a weekly page may use are those of
+    that rendering and of the scope itself; no quotation or citation can be verified, so none is
+    allowed (any would fail the check). Refused when no digest is recorded. The fingerprint is the
+    digest id, so the page is stale once a later digest is recorded."""
+    from factory.living.digest_render import to_markdown
+    from factory.services.digest import agent_digest, latest_recorded_digest
+
+    recorded = latest_recorded_digest(project)
+    if recorded is None:
+        raise _issue("scope", "no recorded digest: a weekly page is written from one")
+    shown = to_markdown(agent_digest(recorded.digest))
+    return Context(
+        scope,
+        f"the update of {scope.removeprefix('week:')}",
+        [],
+        shown + "\n" + scope,
+        frozenset(re.findall(r"\d+(?:\.\d+)?", shown + " " + scope)),
+        "",
+        {},
+        recorded.digest_id,
     )
 
 
@@ -256,7 +300,11 @@ def brief(project: Project, scope: str, part: int = 0) -> dict[str, JsonValue]:
     }
     if part == 0:
         out["stats"] = ctx.stats
-        out["rules"] = RULES.replace("<label>", ctx.label)
+        out["rules"] = (
+            WEEKLY_RULES.replace("<week>", scope.removeprefix("week:"))
+            if is_weekly(scope)
+            else RULES.replace("<label>", ctx.label)
+        )
     return out
 
 
@@ -343,9 +391,10 @@ def record_page(
     body: str,
     supersedes: str | None = None,
 ) -> tuple[PageRecorded, PageCheck]:
-    """Record a synthesis page. Refused, with nothing written: for a system actor; an empty or
-    over-long page; a `supersedes` that is not a page of the same scope; a page that fails the
-    check (the issues name the sentence)."""
+    """Record a page: a synthesis of a corpus scope or, for a `week:` scope, a weekly update.
+    Refused, with nothing written: for a system actor; an empty or over-long page; a
+    `supersedes` that is not a page of the same scope; a page that fails the check (the issues
+    name the sentence)."""
     if actor.kind == "system":
         raise _issue("actor", "an agent or a human records a page")
     body = body.strip()
@@ -367,11 +416,12 @@ def record_page(
                 for e in result.errors[:20]
             ]
         )
+    kind = "weekly-update" if is_weekly(scope) else "synthesis"
     page_id = project.ids.new("pg")
     blob = project.blobs.put_json(
         {
             "page_id": page_id,
-            "kind": "synthesis",
+            "kind": kind,
             "scope": scope,
             "label": ctx.label,
             "title": title.strip(),
@@ -384,7 +434,7 @@ def record_page(
     )
     payload = PageRecorded(
         page_id=page_id,
-        kind="synthesis",
+        kind=kind,
         scope=scope,
         title=title.strip(),
         body_sha256=hashlib.sha256(body.encode()).hexdigest(),
@@ -419,6 +469,21 @@ def _rows(
     return out
 
 
+def weekly_update_pending(project: Project) -> int:
+    """1 when the project has a recorded digest and no weekly-update page recorded after its
+    `digest.generated` event, else 0 (so a later digest reopens the unit). Read-only."""
+    from factory.services.digest import latest_recorded_digest
+
+    recorded = latest_recorded_digest(project)
+    if recorded is None:
+        return 0
+    done = any(
+        eid > recorded.event_id and data.get("kind") == "weekly-update"
+        for eid, _ts, _k, _m, _s, _b, data in _rows(project)
+    )
+    return 0 if done else 1
+
+
 def read_page(project: Project, page_id: str) -> dict[str, Any]:
     """One recorded page: its text, scope, fingerprint, check and provenance."""
     for eid, ts, kind, model, skill, _blob, data in _rows(project):
@@ -434,14 +499,18 @@ def read_page(project: Project, page_id: str) -> dict[str, Any]:
     raise _issue("page_id", f"no page {page_id}")
 
 
-def list_pages(project: Project, *, current_only: bool = True) -> list[PageInfo]:
-    """The recorded pages, oldest first; with `current_only` the latest page of each scope. A page
-    is stale when the brief of its scope has changed since it was written."""
-    rows = _rows(project)
+def list_pages(
+    project: Project, *, current_only: bool = True, kinds: tuple[str, ...] = ("synthesis",)
+) -> list[PageInfo]:
+    """The recorded pages of `kinds` (by default the syntheses only, which every hub and site
+    reader expects; pass `("weekly-update",)` for the weekly notes), oldest first; with
+    `current_only` the latest page of each scope. A page is stale when the brief of its scope has
+    changed since it was written."""
+    rows = [r for r in _rows(project) if r[6].get("kind", "synthesis") in kinds]
     latest: dict[str, str] = {}
     for _eid, _ts, _k, _m, _s, _b, data in rows:
         latest[data["scope"]] = data["page_id"]
-    payload = corpus_payload(project)
+    payload = corpus_payload(project) if any(not is_weekly(r[6]["scope"]) for r in rows) else {}
     fingerprints: dict[str, str] = {}
     out: list[PageInfo] = []
     for _eid, ts, kind, model, skill, _blob, data in rows:

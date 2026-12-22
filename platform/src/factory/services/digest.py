@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -214,6 +215,34 @@ def last_digest_cutoff(project: Project) -> str | None:
             text("SELECT cutoff_event FROM digests ORDER BY event_id DESC LIMIT 1")
         ).first()
     return None if row is None else str(row[0])
+
+
+@dataclass(frozen=True)
+class RecordedDigest:
+    """The project's latest recorded digest: its id, the id of its `digest.generated` event, the
+    digest and its Markdown rendering (both as stored, so not yet an agent view)."""
+
+    digest_id: str
+    event_id: str
+    digest: Digest
+    markdown: str
+
+
+def latest_recorded_digest(project: Project) -> RecordedDigest | None:
+    """The project's latest `digest.generated` with its stored blobs, or None."""
+    project.index.sync()
+    with project.index.connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT digest_id, event_id, blob, markdown_blob FROM digests "
+                "ORDER BY event_id DESC LIMIT 1"
+            )
+        ).first()
+    if row is None:
+        return None
+    digest = Digest.model_validate_json(project.blobs.get(str(row[2])))
+    markdown = project.blobs.get(str(row[3])).decode("utf-8")
+    return RecordedDigest(str(row[0]), str(row[1]), digest, markdown)
 
 
 # --- assembly ---

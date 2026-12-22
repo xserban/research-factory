@@ -114,6 +114,21 @@ STAGE_NOT_ALLOWED: dict[str, dict[str, str]] = {
         "screen_check_label": "the screening check is the researcher's calibration act",
         "screen_check_report": "the screening check is the researcher's calibration act",
     },
+    "maintain": {
+        "conclusion_status": "the weekly stage reads conclusions; the routine run does not",
+        "notice_list": "the weekly stage reads notices; the routine run does not",
+        "page_record": "the weekly note is the maintain-weekly stage's",
+        "decision_suggest": "the weekly plan is the maintain-weekly stage's",
+        "decision_list": "the weekly plan is the maintain-weekly stage's",
+        "decision_select": "selecting is the researcher's act",
+    },
+    "maintain-weekly": {
+        "watch_run": "the weekly run starts no watch cycle",
+        "watch_status": "the digest already holds the watch state",
+        "feed_run": "the weekly run fetches no feed",
+        "feed_status": "the digest already holds the feed state",
+        "decision_select": "selecting is the researcher's act",
+    },
     "conduct-verify": {
         "audit_sample": "the audit draw is the auditor's own run",
         "gate_audit_label": "the auditor labels sampled agent closures; the verifier is read-only",
@@ -122,7 +137,7 @@ STAGE_NOT_ALLOWED: dict[str, dict[str, str]] = {
 }
 """Per stage key (a skill shared by two stages), the tools that stage does not allow."""
 
-CONDUCTOR_STAGES = runner.CONDUCT_STAGES
+CONDUCTOR_STAGES = (*runner.CONDUCT_STAGES, runner.WEEKLY_STAGE)
 """The conductor's stages serve no queue (their unit is the conductor's step), so they need no
 `_next` tool."""
 
@@ -162,7 +177,7 @@ def mentioned_all(text: str) -> set[str]:
 
 WIDE_STAGES = (
     "frame", "gather", "screen", "screen-ft", "acquire", "extract", "extract-b", "write",
-    "understand", "develop-lead", "develop-draft", "develop-critic", "maintain",
+    "understand", "develop-lead", "develop-draft", "develop-critic", "maintain", "maintain-weekly",
     "conduct-verify", "conduct-audit",
 )  # fmt: skip
 """The conductor's stages: every registered tool their skill text names is allowed or excluded
@@ -215,3 +230,19 @@ def test_the_next_tool_of_each_stage_is_allowed() -> None:
         if key in CONDUCTOR_STAGES:
             continue
         assert any(t.endswith("_next") for t in spec.tools), key
+
+
+WEEKLY_WRITES = {"page_record", "decision_suggest"}
+
+
+def test_the_weekly_stage_writes_only_a_page_and_a_suggestion() -> None:
+    spec = runner.STAGES["maintain-weekly"]
+    allowed = {t.removeprefix(PREFIX) for t in spec.tools}
+    assert {"page_record", "decision_suggest", "digest_get"} <= allowed
+    assert "decision_select" not in allowed
+    assert not [t for t in allowed if "bash" in t.lower()]
+    for tool in sorted(allowed - WEEKLY_WRITES):
+        permission = TOOL_PERMISSIONS[tool]
+        assert permission.name == "PROJECT_READ", (tool, permission)
+    assert spec.fixed_cap == 1
+    assert spec.skill == "rf-living"

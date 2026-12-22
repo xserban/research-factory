@@ -795,12 +795,24 @@ def build_server(
         event id; null: the start): new candidates with the queries that returned them, counts of
         open human decisions, notices, versions, conclusion changes, failed runs, overdue watches
         and the update flow. No abstract, verdict, conclusion statement or seed information. It
-        never records a digest. Refused to a session that has joined a pass."""
+        never records a digest. `since="recorded"` returns the latest recorded digest as stored
+        (the one a weekly note is written from), or an error when none is recorded. Refused to a
+        session that has joined a pass."""
 
         def get() -> JsonValue:
             opened = open_project(settings, project, session=session, clock=clock)
             _refuse_pass_session(opened)
-            built = digest_service.agent_digest(digest_service.digest_build([opened], since=since))
+            if since == "recorded":
+                found = digest_service.latest_recorded_digest(opened)
+                if found is None:
+                    raise FactoryValidationError(
+                        [ValidationIssue("since", "no digest is recorded for this project")]
+                    )
+                built = digest_service.agent_digest(found.digest)
+            else:
+                built = digest_service.agent_digest(
+                    digest_service.digest_build([opened], since=since)
+                )
             return _withheld(opened, built.model_dump(mode="json"), include_work_ids=False)
 
         return _reply(project, get, include_work_ids=False)
