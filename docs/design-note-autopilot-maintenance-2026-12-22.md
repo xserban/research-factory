@@ -1,0 +1,41 @@
+# Design note: the `maintenance` decision level and the autopilot item events
+
+Date: 2026-12-22. Status: built (tasks T7 and T8 of `docs/plans/2026-12-21-autopilot.md`); decisions 173 and 174 proposed. Spec: `docs/specs/slice-10-autopilot.md` sections 4.4, 5.1, 5.3.
+
+## 1. The level and the action kind
+
+`DecisionLevel.MAINTENANCE = "maintenance"`. The agent suggests upkeep (screen the backlog, extract new works, run a miner) and the researcher selects. The subject is technical (`setting`), so `recommended` is allowed; the selection rules are unchanged: only an agent suggests, only a human selects over an unforged channel, and an agent's selection is refused by the service and ignored by the fold.
+
+**Representation.** `DecisionItem` gains two optional fields with defaults, so every older `decision.suggested` event stays valid and folds to the same rows:
+
+- `action`: one of `screen-backlog`, `extract-new`, `references-new`, `feed-send`, `snowball-round`, `protocol-amend`, `notice-assess`, `watch-full-replay`, or `mine:<miner id>` (the id a slug). A field was chosen over an `item_id` prefix because item ids are `I01`, `I02`, ... throughout the decision code and the hub.
+- `targets`: feed entry ids (the arXiv ids used as `entry_id` by `feed.send`), for `feed-send` only.
+
+Validator: at level `maintenance` every item has an `action`; at any other level no item has `action` or `targets`; `targets` is non-empty if and only if the action is `feed-send`.
+
+## 2. Action classes (`model/maintenance.py`)
+
+`action_class(action)` returns `run` (`screen-backlog`, `extract-new`, `mine:*`: start the runner stage `screen`, `extract`, `mine:<id>`), `deterministic` (`references-new`, `watch-full-replay`: platform steps, no model) or `link` (`feed-send`, `snowball-round`, `protocol-amend`, `notice-assess`: human acts). The autopilot never executes a `link` item. For `feed-send` the selection is the send: the hub performs it as the human in the same request (task T12); the autopilot only closes the item as `linked`.
+
+## 3. Two project-scope events
+
+Both are written by the system actor only (not factory scope: they belong to one project's decisions).
+
+- `autopilot.item_started`: `decision_id`, `item_id`, `action`, `selection_event_id` (the human selection that licensed it), `run_id` (or null).
+- `autopilot.item_finished`: `decision_id`, `item_id`, `outcome` (`complete`, `failed`, `linked`, `skipped`), `run_id` (or null), `detail` (at most 300 characters).
+
+**Owner.** The `decisions` module owns both events and the table `autopilot_items`: the events only make sense against a decision, and the `autopilot` module of the registry owns factory-scope events with no tables.
+
+## 4. Projection
+
+Table `autopilot_items`, one row per (decision, item): action, started event and time, run id, finished event, time, outcome and detail. `decision_items` gains the columns `action` and `targets`. Project projection version 100 to 101 (a rebuild on first open; a runtime move at deploy).
+
+Folds are total and atomic. A start folds only for an item of a live (not superseded) maintenance decision that the accepted selection validated, with the item's own action, naming the decision's accepted selection event, not a `link` kind, and not already started. A finish folds once: after a start, or with outcome `linked` for a `link` item never started. Anything else changes nothing, on rebuild too.
+
+## 5. Service (`services/autopilot_items.py`)
+
+`record_item_started`, `record_item_finished`, `item_state`, `pending_items`. Refusals, with nothing written: unknown decision or item; not a maintenance decision; item not selected by a human; a `link` kind started; `linked` for a non-`link` kind; a finish without a start (except `linked`); a second start or finish. The check and the write run under the project write lock, so two concurrent callers cannot both start an item. `pending_items` lists selected items of non-superseded maintenance decisions without a finish. Running the item (`execute_next`) is task T11.
+
+## 6. Compatibility
+
+Older logs hold no `action`, `targets` or item events; they fold unchanged. A rebuild of a log with the new events under older code is not supported (the older catalog does not know them).

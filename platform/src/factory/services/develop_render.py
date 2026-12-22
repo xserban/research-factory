@@ -38,6 +38,7 @@ LEVEL_TITLES: dict[DecisionLevel, str] = {
     DecisionLevel.SEEDS: "Seeds",
     DecisionLevel.PROBE: "Probe",
     DecisionLevel.PROTOCOL: "Review protocol",
+    DecisionLevel.MAINTENANCE: "Maintenance",
 }
 
 _STATUS = {
