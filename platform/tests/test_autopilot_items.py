@@ -225,13 +225,27 @@ def test_concurrent_starts_write_one_event(project: Project, agent: Actor, human
 
 
 def test_superseded_decision_leaves_pending(project: Project, agent: Actor, human: Actor) -> None:
+    # A selected plan may not be superseded (its ticks would vanish): the suggestion is refused
     decision_id = chosen(project, agent, human, "I01")
-    svc.suggest(
-        project, agent, DecisionLevel.MAINTENANCE, "setting", "again", ITEMS, supersedes=decision_id
-    )
-    assert ap.pending_items(project) == []
     with pytest.raises(FactoryValidationError):
-        ap.record_item_started(project, decision_id=decision_id, item_id="I01", run_id=None)
+        svc.suggest(
+            project,
+            agent,
+            DecisionLevel.MAINTENANCE,
+            "setting",
+            "again",
+            ITEMS,
+            supersedes=decision_id,
+        )
+    assert [s.item_id for s in ap.pending_items(project)] == ["I01"]
+    # An unselected plan that is superseded has nothing pending and cannot be started
+    first = svc.suggest(project, agent, DecisionLevel.MAINTENANCE, "setting", "plan", ITEMS)
+    svc.suggest(
+        project, agent, DecisionLevel.MAINTENANCE, "setting", "newer", ITEMS, supersedes=first
+    )
+    assert [s.decision_id for s in ap.pending_items(project)] == [decision_id]
+    with pytest.raises(FactoryValidationError):
+        ap.record_item_started(project, decision_id=first, item_id="I01", run_id=None)
 
 
 def test_rebuild_reproduces_the_items(project: Project, agent: Actor, human: Actor) -> None:
