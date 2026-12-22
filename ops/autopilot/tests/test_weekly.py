@@ -15,6 +15,13 @@ FAKE = """#!/usr/bin/env bash
 echo "$*" >> "$FAKE_CALLS"
 case "$*" in
   "autopilot enabled") if [ "${FAKE_OFF:-0}" = 1 ]; then echo off; exit 4; fi; echo on ;;
+  "autopilot projects") printf 'alpha\\nbeta\\n' ;;
+  "autopilot budget")
+    n=$(grep -c '^autopilot budget$' "$FAKE_CALLS")
+    if [ "${FAKE_BUDGET_FAIL:-0}" = 1 ]; then exit 1; fi
+    if [ "${FAKE_BUDGET_CAP_AT:-0}" = "$n" ]; then exit 3; fi
+    echo 4.0 ;;
+  *\\ digest\\ --record) if [ "${FAKE_DIGEST_FAIL_FOR:-}" = "$2" ]; then exit 1; fi ;;
   autopilot\\ weekly\\ --week\\ *\\ --out\\ *)
     if [ "${FAKE_WEEKLY_FAIL:-0}" = 1 ]; then exit 3; fi
     args="$*"; out="${args##* --out }"; mkdir -p "$(dirname "$out")"; printf 'Subject: x\\n\\nbody\\n' > "$out" ;;
@@ -23,7 +30,9 @@ exit 0
 """
 
 
-def _world(tmp_path: Path, delivery: str | None) -> dict[str, object]:
+def _world(
+    tmp_path: Path, delivery: str | None, tier3: bool = False
+) -> dict[str, object]:
     fake = tmp_path / "fake-factory"
     fake.write_text(FAKE)
     fake.chmod(0o755)
@@ -35,6 +44,7 @@ def _world(tmp_path: Path, delivery: str | None) -> dict[str, object]:
     deliver.chmod(0o755)
     cfg = tmp_path / "config.toml"
     extra = "" if delivery is None else f'weekly_delivery = "{delivery}"\n'
+    extra += "tier3_weekly = true\n" if tier3 else ""
     cfg.write_text(
         f'runtime_dir = "{tmp_path}"\nproject_root = "{tmp_path}/data"\n'
         f'cli_command = "{fake}"\nnotify_command = "{notify}"\n{extra}'
@@ -56,7 +66,9 @@ def world(tmp_path: Path) -> dict[str, object]:
     return _world(tmp_path, None)
 
 
-def run(world: dict[str, object], *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+def run(
+    world: dict[str, object], *args: str, **extra: str
+) -> subprocess.CompletedProcess[str]:
     env = {**world["env"], **extra}  # type: ignore[dict-item]
     return subprocess.run(
         ["bash", str(WEEKLY), *args],
@@ -73,7 +85,9 @@ def calls(world: dict[str, object]) -> list[str]:
     return path.read_text().splitlines() if path.exists() else []
 
 
-def test_happy_path_writes_file_notifies_and_does_not_deliver(world: dict[str, object]) -> None:
+def test_happy_path_writes_file_notifies_and_does_not_deliver(
+    world: dict[str, object],
+) -> None:
     result = run(world)
     assert result.returncode == 0, result.stderr
     state: Path = world["state"]  # type: ignore[assignment]
@@ -132,7 +146,9 @@ def test_dry_run_writes_and_calls_nothing(tmp_path: Path) -> None:
 
 def test_stub_delivery_logs_and_exits_zero(tmp_path: Path) -> None:
     stub = WEEKLY.parent / "deliver_gmail_draft.sh"
-    done = subprocess.run(["bash", str(stub), "f.md"], capture_output=True, text=True, check=False)
+    done = subprocess.run(
+        ["bash", str(stub), "f.md"], capture_output=True, text=True, check=False
+    )
     assert done.returncode == 0 and "gmail delivery not configured yet" in done.stdout
 
 
@@ -150,7 +166,10 @@ def test_install_dry_run_prints_both_units(tmp_path: Path) -> None:
     assert f"ExecStart={WEEKLY.parent / 'daily.sh'}" in result.stdout
     assert f"ExecStart={WEEKLY}" in result.stdout
     assert "OnCalendar=Mon *-*-* 07:30" in result.stdout
-    assert result.stdout.count("Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus") == 2
+    assert (
+        result.stdout.count("Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus")
+        == 2
+    )
     assert not (home / ".config").exists()
 
 
@@ -186,3 +205,81 @@ def test_lock_wait_timeout_fails_visibly(world: dict[str, object]) -> None:
     finally:
         holder.kill()
         holder.wait()
+
+
+TIER3 = [
+    "--project alpha digest --record",
+    "autopilot budget",
+    "--project alpha queue process --stage maintain-weekly --cap 1 --wait",
+    "--project beta digest --record",
+    "autopilot budget",
+    "--project beta queue process --stage maintain-weekly --cap 1 --wait",
+]
+
+
+def test_tier3_is_off_by_default(world: dict[str, object]) -> None:
+    assert run(world).returncode == 0
+    assert not any("maintain-weekly" in c or "digest" in c for c in calls(world))
+    assert "autopilot projects" not in calls(world)
+
+
+def test_tier3_runs_digest_budget_stage_per_project_in_order(tmp_path: Path) -> None:
+    world = _world(tmp_path, None, tier3=True)
+    result = run(world)
+    assert result.returncode == 0, result.stderr
+    got = calls(world)
+    assert [c for c in got if c in TIER3] == TIER3
+    assert got.index("autopilot projects") > got.index(
+        next(c for c in got if c.startswith("autopilot weekly"))
+    )
+    assert got.index(TIER3[-1]) < got.index(
+        "notify -- Factory: weekly summary ready 2026-W44"
+    )
+    beat = json.loads((world["state"] / "heartbeat-weekly.json").read_text())  # type: ignore[operator]
+    assert beat["failed"] is False
+    assert "weekly-note-beta" in [s["step"] for s in beat["steps"]]
+
+
+def test_tier3_cap_reached_stops_further_starts(tmp_path: Path) -> None:
+    world = _world(tmp_path, None, tier3=True)
+    result = run(world, FAKE_BUDGET_CAP_AT="2")
+    assert result.returncode == 0
+    got = calls(world)
+    assert TIER3[2] in got
+    assert not any("--project beta" in c for c in got if "queue process" in c)
+    assert "--project beta digest --record" in got  # recorded before its budget read
+    assert "notify -- Factory: weekly summary ready 2026-W44" in got
+
+
+def test_tier3_unreadable_budget_fails_closed(tmp_path: Path) -> None:
+    world = _world(tmp_path, None, tier3=True)
+    result = run(world, FAKE_BUDGET_FAIL="1")
+    assert result.returncode == 1
+    got = calls(world)
+    assert not any("queue process" in c for c in got)
+    assert got.count("autopilot budget") == 1
+    beat = json.loads((world["state"] / "heartbeat-weekly.json").read_text())  # type: ignore[operator]
+    assert beat["failed"] is True
+
+
+def test_tier3_failed_digest_skips_that_project_only(tmp_path: Path) -> None:
+    world = _world(tmp_path, None, tier3=True)
+    result = run(world, FAKE_DIGEST_FAIL_FOR="alpha")
+    assert result.returncode == 1
+    got = calls(world)
+    assert TIER3[2] not in got
+    assert TIER3[5] in got
+
+
+def test_tier3_dry_run_prints_and_writes_nothing(tmp_path: Path) -> None:
+    world = _world(tmp_path, None, tier3=True)
+    result = run(world, "--dry-run")
+    assert result.returncode == 0
+    assert calls(world) == []
+    assert not world["state"].exists()  # type: ignore[attr-defined]
+    for name in (
+        "weekly-digest-<active-project>",
+        "autopilot-budget",
+        "weekly-note-<active-project>",
+    ):
+        assert f"[dry-run] {name}:" in result.stdout

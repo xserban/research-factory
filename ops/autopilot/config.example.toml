@@ -24,3 +24,9 @@ weekly_delivery = "none"
 
 # Tests only: replaces `uv run --project <runtime_dir>/platform factory`.
 # cli_command = "/path/to/fake-factory"
+
+# Tier 3: after the computed weekly summary, per active project the digest is recorded and one
+# `maintain-weekly` agent run writes the weekly note and suggests one update plan (the researcher
+# ticks its items; nothing runs without it). Off until the researcher has seen the tier 2 days.
+# Spends from the same daily cap; the run is skipped when the cap is reached.
+tier3_weekly = false

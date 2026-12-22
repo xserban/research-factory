@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Autopilot weekly run: the computed weekly summary as a Markdown file, a notification and the
-# optional delivery hook. See README.md.
+# Autopilot weekly run: the computed weekly summary as a Markdown file, tier 3 (the agent-written
+# weekly note and plan, when the config says so), a notification and the optional delivery hook. See README.md.
 # Usage: weekly.sh [--dry-run]   (env AUTOPILOT_WEEK=YYYY-Www summarises that week)
 # Exit: 0 all steps ok (or off), 1 some step failed or the lock wait timed out.
 set -uo pipefail
@@ -144,6 +144,54 @@ OUT="$STATE/weekly/$WEEK.md"
 if ((!DRY)); then mkdir -p "$STATE/weekly"; fi
 run_step weekly-summary "${CLI[@]}" autopilot weekly --week "$WEEK" --out "$OUT"
 SUMMARY_RC=$STEP_RC
+
+# --- tier 3: the agent-written weekly note and update plan (spec 4.3, 5.4) ---
+# Per active project: record its digest, read the budget, then one `maintain-weekly` run (it
+# writes one note and suggests one maintenance plan; it selects and runs nothing). Off unless the
+# config sets tier3_weekly = true. A project's step order is digest, budget, stage; a cap reached
+# stops further starts, any other budget failure stops them and fails the run (fail closed).
+tier3_weekly() {
+    if ((TIER3_WEEKLY == 0)); then
+        log "tier 3 (weekly note): off in the config"
+        return 0
+    fi
+    local projects=() slug
+    capture autopilot-projects "${CLI[@]}" autopilot projects
+    if ((DRY)); then
+        projects=("<active-project>")
+    elif ((STEP_RC == 2)); then
+        log "tier 3 (weekly note): command not installed yet; skipped"
+        return 0
+    elif ((STEP_RC != 0)); then
+        log "tier 3 (weekly note): projects unreadable (exit $STEP_RC); no run started"
+        FAILED=1
+        return 0
+    elif [[ -n "$CAPTURED" ]]; then
+        mapfile -t projects <<<"$CAPTURED"
+    fi
+    local any=0
+    for slug in "${projects[@]}"; do
+        [[ -n "$slug" ]] || continue
+        any=1
+        run_step "weekly-digest-$slug" "${CLI[@]}" --project "$slug" digest --record
+        if ((STEP_RC != 0)); then
+            log "tier 3 (weekly note): digest of $slug failed (exit $STEP_RC); no run for it"
+            continue
+        fi
+        capture autopilot-budget "${CLI[@]}" autopilot budget
+        if ((STEP_RC == 3)); then
+            log "tier 3 (weekly note): daily cap reached; no further runs"
+            break
+        elif ((STEP_RC != 0)); then
+            log "tier 3 (weekly note): budget unreadable (exit $STEP_RC); no further runs"
+            FAILED=1
+            break
+        fi
+        run_step "weekly-note-$slug" "${CLI[@]}" --project "$slug" queue process --stage maintain-weekly --cap 1 --wait
+    done
+    ((any)) || log "tier 3 (weekly note): no active projects"
+}
+tier3_weekly
 
 if ((DRY)) || ((SUMMARY_RC == 0)); then
     run_step notify "${NOTIFY[@]}" -- "Factory: weekly summary ready" "$WEEK"

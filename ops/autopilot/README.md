@@ -42,8 +42,14 @@ digests cut Tuesday..next Monday; spend is read from the run logs of the week.
 2. `factory autopilot weekly --week <last week> --out state/weekly/YYYY-Www.md`: the computed weekly
    summary (spec 4.3, interim content), rolled up from the week's recorded daily digests and from
    nothing else, as a Markdown file whose first line is `Subject: ...`.
-3. A desktop notification, "Factory: weekly summary ready".
-4. The delivery hook: only when the config key `weekly_delivery` is `"gmail-draft"`, it runs
+3. Tier 3, only when the config key `tier3_weekly = true` (default false): per active project
+   (`autopilot projects`), `factory --project SLUG digest --record`, then `autopilot budget` (exit 3
+   stops further starts; any other failure stops them and fails the run), then
+   `queue process --stage maintain-weekly --cap 1 --wait`. The stage reads the recorded digest,
+   records one weekly note (`page_record`, kind `weekly-update`) and suggests one maintenance plan
+   (`decision_suggest`); it selects and runs nothing. A failed digest skips that project only.
+4. A desktop notification, "Factory: weekly summary ready".
+5. The delivery hook: only when the config key `weekly_delivery` is `"gmail-draft"`, it runs
    `deliver_gmail_draft.sh FILE`; any other value or none does nothing. The script is a stub for now
    (it logs "gmail delivery not configured yet"); the real one will have a Claude session with the
    Gmail connector create a **draft**, never send a mail.
