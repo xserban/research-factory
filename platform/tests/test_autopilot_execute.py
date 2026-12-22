@@ -130,15 +130,27 @@ def test_link_item_is_closed_once_and_returns_the_link(
     assert fake_runs["started"] == []
 
 
-def test_full_replay_is_handed_to_the_human(
+def test_full_replay_is_a_human_act_closed_as_linked(
     project: Project, agent: Actor, human: Actor, fake_runs: dict[str, object]
 ) -> None:
     dec = chosen(project, agent, human, "I04")
     got = ex.execute_next(project, unit_cap=3)
     assert (got.status, got.link) == ("linked", ex.HUB_LINK)
     state = ap.item_state(project, dec, "I04")
-    assert (state.status, state.outcome) == ("finished", "skipped")
+    assert (state.status, state.outcome) == ("finished", "linked")
     assert ex.execute_next(project, unit_cap=3).status == "nothing"
+
+
+def test_link_items_do_not_use_up_a_call(
+    project: Project, agent: Actor, human: Actor, fake_runs: dict[str, object]
+) -> None:
+    dec = chosen(project, agent, human, "I02", "I04", "I05")
+    got = ex.execute_next(project, unit_cap=3)
+    # the human acts are all closed in the same call, and the run item still starts
+    assert got.status == "started" and got.item_id == "I05"
+    assert got.linked == ("I02", "I04")
+    assert ap.item_state(project, dec, "I02").outcome == "linked"
+    assert [stage for stage, _, _ in fake_runs["started"]] == ["extract"]  # type: ignore[attr-defined]
 
 
 def test_references_new_runs_as_the_system(
@@ -263,10 +275,9 @@ def test_cli_exit_codes(
     chosen(project, agent, human, "I01", "I02")
     first = _cli(settings, "--json")
     assert first.exit_code == 0, first.output
-    assert json.loads(first.output)["status"] == "started"
+    data = json.loads(first.output)
+    assert data["status"] == "started" and data["linked"] == ["I02"]  # closed in the same call
     fake_runs["outcomes"]["run_0"] = "complete"  # type: ignore[index]
-    second = _cli(settings, "--json")
-    assert second.exit_code == 0 and json.loads(second.output)["status"] == "linked"
     third = _cli(settings)
     assert third.exit_code == 5
     assert third.output.startswith("nothing")

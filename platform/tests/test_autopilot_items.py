@@ -85,7 +85,7 @@ def test_action_classes() -> None:
     assert action_class("extract-new") == "run"
     assert action_class("mine:x-1") == "run"
     assert action_class("references-new") == "deterministic"
-    assert action_class("watch-full-replay") == "deterministic"
+    assert action_class("watch-full-replay") == "link"
     for kind in ("feed-send", "snowball-round", "protocol-amend", "notice-assess"):
         assert action_class(kind) == "link"
         assert not is_executable(kind)

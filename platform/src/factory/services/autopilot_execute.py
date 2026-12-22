@@ -8,9 +8,10 @@ Invariants:
 - A started item always has a run, or is closed in the same call: a refused start is recorded as
   started without a run and finished `skipped` with the reason; a deterministic step is recorded
   started, then finished `complete`, `failed` or `skipped`.
-- Human acts (`link` kinds, and `watch-full-replay`, which `watch_run` refuses to a non-human) are
-  never executed: the item is closed once (`linked`; `skipped` for the replay, whose kind may not
-  be `linked`) and the hub link is returned.
+- Human acts (`link` kinds, `watch-full-replay` among them since `watch_run` refuses it to a
+  non-human) are never executed: each is closed once (`linked`) and the hub link is returned. All
+  pending human acts are closed in the call that finds them, before the next executable item,
+  so they never use up one of the daily script's calls (`ExecuteResult.linked`).
 - `reconcile` closes started items whose run has ended; it replaces a hook in the runner's
   watcher. The platform calls no model: a `run` item only starts a runner stage.
 """
@@ -48,6 +49,8 @@ class ExecuteResult(StrictModel):
     link: str | None = None
     outcome: str | None = None
     reason: str | None = None
+    linked: tuple[str, ...] = ()
+    """Item ids of the human acts closed as `linked` in this call (any status)."""
 
 
 def _clip(text: str) -> str:
@@ -136,20 +139,6 @@ def _deterministic(
     unit_cap: int,
     lookup: Callable[[], Mapping[str, SourceFactory]] | None,
 ) -> ExecuteResult:
-    if state.action == "watch-full-replay":
-        # Only a human requests a full replay (`watch_run` refuses any other actor): hand it over.
-        reason = "a full replay is requested by the researcher on the Updates page"
-        items.record_item_started(
-            project, decision_id=state.decision_id, item_id=state.item_id, run_id=None
-        )
-        items.record_item_finished(
-            project,
-            decision_id=state.decision_id,
-            item_id=state.item_id,
-            outcome="skipped",
-            detail=_clip(reason),
-        )
-        return _result(state, "linked", link=HUB_LINK, outcome="skipped", reason=reason)
     # references-new
     try:
         n = _references_new(project, unit_cap, lookup)
@@ -195,18 +184,33 @@ def execute_next(
     if runner.has_open_run(project) or pipeline.pipeline_active(project):
         return ExecuteResult(status="refused", reason="a run or a pipeline holds the project")
     pending = [s for s in items.pending_items(project) if s.status == "pending"]
-    if not pending:
-        return ExecuteResult(status="nothing")
-    state = pending[0]
-    if state.action_class == "link":
+    links = [s for s in pending if s.action_class == "link"]
+    for link_state in links:
         items.record_item_finished(
             project,
-            decision_id=state.decision_id,
-            item_id=state.item_id,
+            decision_id=link_state.decision_id,
+            item_id=link_state.item_id,
             outcome="linked",
             detail="a human act: see the hub",
         )
-        return _result(state, "linked", link=HUB_LINK, outcome="linked")
+    linked = tuple(s.item_id for s in links)
+    rest = [s for s in pending if s.action_class != "link"]
+    if not rest:
+        if not links:
+            return ExecuteResult(status="nothing")
+        return _result(links[0], "linked", link=HUB_LINK, outcome="linked").model_copy(
+            update={"linked": linked}
+        )
+    return _execute_one(project, rest[0], unit_cap, lookup).model_copy(update={"linked": linked})
+
+
+def _execute_one(
+    project: Project,
+    state: ItemState,
+    unit_cap: int,
+    lookup: Callable[[], Mapping[str, SourceFactory]] | None,
+) -> ExecuteResult:
+    """Carry out one executable (`run` or `deterministic`) item."""
     if state.action_class == "deterministic":
         return _deterministic(project, state, unit_cap, lookup)
     stage = runner_stage(state.action)

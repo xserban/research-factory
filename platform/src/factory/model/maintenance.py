@@ -6,7 +6,8 @@ Invariants:
 - `run` kinds start a runner stage, `deterministic` kinds are platform steps with no model, and
   `link` kinds are human acts: the autopilot never executes them, it only points the researcher
   to where the act is done (`feed-send` is performed by the hub as the human when the item is
-  selected; the others are done on their own pages).
+  selected; the others are done on their own pages; `watch-full-replay` is one because
+  `watch_run` refuses a full replay to any actor but a human).
 - Pure: no I/O.
 """
 
@@ -24,15 +25,13 @@ _ACTION = re.compile(ACTION_RE)
 ActionClass = Literal["run", "deterministic", "link"]
 
 LINK_ONLY_KINDS: Final = frozenset(
-    {"feed-send", "snowball-round", "protocol-amend", "notice-assess"}
+    {"feed-send", "snowball-round", "protocol-amend", "notice-assess", "watch-full-replay"}
 )
 """Human acts. Never started by the system; closed with outcome `linked`."""
 
-DETERMINISTIC_KINDS: Final = frozenset({"references-new", "watch-full-replay"})
+DETERMINISTIC_KINDS: Final = frozenset({"references-new"})
 
-EXECUTABLE_KINDS: Final = frozenset(
-    {"screen-backlog", "extract-new", "references-new", "watch-full-replay"}
-)
+EXECUTABLE_KINDS: Final = frozenset({"screen-backlog", "extract-new", "references-new"})
 """The fixed executable kinds; `mine:*` is executable too (see `is_executable`)."""
 
 
