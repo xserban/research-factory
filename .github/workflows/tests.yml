@@ -310,7 +310,7 @@ jobs:
                       lines.append(f"- `{c.get('classname')}::{c.get('name')}`")
           open("failures.md", "w").write("\n".join(lines[:200]) or "No failing test in the reports (a job failed before reporting).")
           PY
-      - uses: actions/github-script@v8
+      - uses: actions/github-script@v9
         with:
           script: |
             const fs = require('fs');
